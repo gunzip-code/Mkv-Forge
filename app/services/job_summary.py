@@ -262,6 +262,10 @@ def summarize_job_changes(
         dest_name = _basename(output_filepath) or f"{PurePosixPath(filepath).stem}.mkv"
         changes.append(JobChangeItem(kind="output", label=f".mp4 → {dest_name}"))
 
+    # Explicit full container rebuild (prefer_instant_edit=False on MKV)
+    if raw.get("prefer_instant_edit") is False and not source_is_mp4:
+        changes.append(JobChangeItem(kind="changed", label="Rebuild MKV container"))
+
     # Fallback when user only edited track names/languages/order without flags above
     if not changes and isinstance(tracks, list) and len(tracks) > 0:
         changes.append(

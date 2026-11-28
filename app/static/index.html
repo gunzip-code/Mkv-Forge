@@ -44,14 +44,14 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.4"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.6"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p18.18"></script>
   <script defer src="/static/js/api.js?v=0.1.0-p19.4"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
-  <script defer src="/static/js/editor.js?v=0.1.0-p19.1"></script>
+  <script defer src="/static/js/editor.js?v=0.1.0-p19.5"></script>
   <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
@@ -59,9 +59,9 @@
   <script defer src="/static/js/library_return.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/playback_profile.js?v=0.1.0-p18.23"></script>
   <script defer src="/static/js/test_media.js?v=0.1.0-p16.3"></script>
-  <script defer src="/static/js/batch.js?v=0.1.0-p18.23"></script>
-  <script defer src="/static/js/nav_history.js?v=0.1.0-p18.13"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.4"></script>
+  <script defer src="/static/js/batch.js?v=0.1.0-p19.5"></script>
+  <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.6"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -2177,7 +2177,7 @@
             </div>
 
             <!-- Scrollable Editor Body -->
-            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 space-y-5">
+            <div x-ref="editorScrollBody" class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 space-y-5">
 
           <!-- Loading / Error states -->
           <div x-show="editorLoading" class="space-y-3">
@@ -2679,6 +2679,28 @@
                                 <span x-show="row.track.flag_visual_impaired" class="ui-tag">
                                   AD
                                 </span>
+                                <div x-show="row.track.enabled && !row.isDroppedByAudioFix"
+                                  class="ml-auto flex flex-wrap items-center gap-1.5">
+                                  <select x-model="row.track.language"
+                                    :aria-label="`Track ${row.track.id} language`"
+                                    class="ui-select select-dark h-7 min-h-[28px] w-auto py-0.5 pl-2 font-mono text-xs">
+                                    <template
+                                      x-for="lang in Ed.getLanguageOptionsFor(row.track.language, row.track.original_language)"
+                                      :key="`trk-${row.track.id}-${lang.code}`">
+                                      <option :value="lang.code" :selected="lang.code === row.track.language"
+                                        :title="lang.label" x-text="lang.code"></option>
+                                    </template>
+                                  </select>
+                                  <button type="button" @click="toggleTrackFlagsDrawer(row.track)"
+                                    :aria-expanded="row.track.flagsOpen ? 'true' : 'false'"
+                                    :aria-label="`Toggle flags for track ${row.track.id}`"
+                                    class="inline-flex h-7 min-h-[28px] items-center gap-1 rounded-ui-sm border px-2 text-xs font-medium transition"
+                                    :class="row.track.flagsOpen ? 'border-accent/40 bg-accent/10 text-accent' : 'border-subtle bg-inset text-ink-secondary hover:border-default hover:text-ink-primary'">
+                                    <span>Flags</span>
+                                    <span class="font-mono text-[11px]"
+                                      x-text="row.track.flagsOpen ? '▴' : '▾'"></span>
+                                  </button>
+                                </div>
                               </div>
 
                               <div class="relative">
@@ -2699,6 +2721,63 @@
                                   :aria-label="`Smart fill track ${row.track.id} name`"
                                   class="py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none disabled:cursor-default disabled:text-ink-muted disabled:no-underline">
                                   Smart fill
+                                </button>
+                              </div>
+
+                              <!-- In-Place Expandable Track Flag Pills -->
+                              <div x-cloak x-show="row.track.flagsOpen && row.track.enabled && !row.isDroppedByAudioFix"
+                                x-transition
+                                class="flex flex-wrap items-center gap-1.5 border-t border-subtle pt-2">
+                                <button type="button" @click="row.track.default_track = !row.track.default_track"
+                                  :aria-pressed="row.track.default_track ? 'true' : 'false'"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.default_track ? 'ui-status-ok' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  Default
+                                </button>
+
+                                <button type="button" @click="row.track.forced_track = !row.track.forced_track"
+                                  :aria-pressed="row.track.forced_track ? 'true' : 'false'"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.forced_track ? 'ui-status-warn' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  Forced
+                                </button>
+
+                                <button type="button" x-show="row.track.type === 'subtitles'"
+                                  @click="row.track.flag_hearing_impaired = !row.track.flag_hearing_impaired"
+                                  :aria-pressed="row.track.flag_hearing_impaired ? 'true' : 'false'"
+                                  title="Hearing Impaired / SDH subtitles"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.flag_hearing_impaired ? 'ui-status-info' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  SDH / HI
+                                </button>
+
+                                <button type="button"
+                                  x-show="row.track.type === 'audio' || row.track.type === 'subtitles'"
+                                  @click="toggleTrackCommentaryFlag(row.track)"
+                                  :aria-pressed="row.track.flag_commentary ? 'true' : 'false'"
+                                  title="Director or cast commentary track"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.flag_commentary ? 'ui-status-warn' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  Commentary
+                                </button>
+
+                                <button type="button"
+                                  x-show="row.track.type === 'video' || row.track.type === 'audio'"
+                                  @click="row.track.flag_original = !row.track.flag_original"
+                                  :aria-pressed="row.track.flag_original ? 'true' : 'false'"
+                                  title="Original language track"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.flag_original ? 'ui-status-ok' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  Original
+                                </button>
+
+                                <button type="button" x-show="row.track.type === 'audio'"
+                                  @click="row.track.flag_visual_impaired = !row.track.flag_visual_impaired"
+                                  :aria-pressed="row.track.flag_visual_impaired ? 'true' : 'false'"
+                                  title="Audio Description / Visually Impaired"
+                                  class="ui-status min-h-[28px] cursor-pointer transition"
+                                  :class="row.track.flag_visual_impaired ? 'ui-status-info' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
+                                  AD
                                 </button>
                               </div>
                             </div>
@@ -2728,10 +2807,15 @@
               <!-- SECTION 2b: Attachments Inspector                       -->
               <!-- ======================================================= -->
               <div x-show="editor.attachments && editor.attachments.length > 0" class="space-y-2">
-                <div class="flex items-center gap-2 px-0.5">
-                  <h2 class="ui-section-title">Attachments</h2>
-                  <span class="ui-num font-mono text-xs text-ink-muted"
-                    x-text="`${(editor.attachments || []).filter((a) => a.enabled).length} of ${(editor.attachments || []).length} kept`"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                  <div class="flex items-center gap-2">
+                    <h2 class="ui-section-title">Attachments</h2>
+                    <span class="ui-num font-mono text-xs text-ink-muted"
+                      x-text="`${(editor.attachments || []).filter((a) => a.enabled).length} of ${(editor.attachments || []).length} kept`"></span>
+                  </div>
+                  <button type="button" @click="Ed.setAllAttachmentsEnabled(editor, !editorAllAttachmentsKept)"
+                    class="py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none"
+                    x-text="editorAllAttachmentsKept ? 'Strip all' : 'Keep all'"></button>
                 </div>
 
                 <div class="ui-list-group">
@@ -2874,113 +2958,44 @@
               <!-- ======================================================= -->
               <!-- COLLAPSED BY DEFAULT: Advanced Settings Inspector       -->
               <!-- ======================================================= -->
-              <div class="ui-list-group">
-                <button type="button" @click="editor.advancedOpen = !editor.advancedOpen"
-                  class="ui-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left">
-                  <span class="text-xs font-semibold text-ink-primary"
-                    x-text="editor.advancedOpen ? '▾ Advanced Settings' : '▸ Advanced Settings'"></span>
+              <div x-ref="editorAdvancedPanel" class="ui-list-group">
+                <button type="button" @click="toggleEditorAdvanced()"
+                  :aria-expanded="editor.advancedOpen ? 'true' : 'false'"
+                  class="ui-row flex min-h-[44px] w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left">
+                  <span class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-ink-primary"
+                      x-text="editor.advancedOpen ? '▾ Advanced Settings' : '▸ Advanced Settings'"></span>
+                    <span x-cloak x-show="editorAdvancedActiveCount > 0"
+                      class="ui-status ui-status-info text-[11px]"
+                      x-text="`${editorAdvancedActiveCount} active`"></span>
+                  </span>
                   <span class="text-xs text-ink-muted">
-                    Deep stripping &amp; per-track language/flags
+                    Container rebuild &amp; remux options
                   </span>
                 </button>
 
                 <div x-cloak x-show="editor.advancedOpen" x-transition
                   class="divide-y divide-[var(--color-border-subtle)]">
-                  <!-- Advanced: Deep Container Stripping -->
-                  <div class="px-4 py-3.5 space-y-2.5">
-                    <h3 class="text-xs font-medium text-ink-secondary">Deep Container Stripping</h3>
-                    <div class="ui-list-group">
-                      <label
-                        class="ui-row flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs text-ink-primary">
-                        <span>Strip Track Tags</span>
-                        <input type="checkbox" x-model="editor.stripTrackTags"
-                          class="h-4 w-4 rounded border-default bg-inset text-accent" />
-                      </label>
-                      <label
-                        class="ui-row flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs text-ink-primary">
-                        <span
-                          x-text="editorFile.attachments_count > 0 ? `Strip Attachments (${editorFile.attachments_count})` : 'Strip Attachments'"></span>
-                        <input type="checkbox" x-model="editor.stripAttachments"
-                          class="h-4 w-4 rounded border-default bg-inset text-accent" />
-                      </label>
-                      <label
-                        class="ui-row flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs text-ink-primary">
-                        <span
-                          x-text="editorFile.chapters_count > 0 ? `Strip Chapters (${editorFile.chapters_count})` : 'Strip Chapters'"></span>
-                        <input type="checkbox" :checked="editor.stripChapters"
-                          @change="Ed.setStripChapters(editor, $event.target.checked)"
-                          class="h-4 w-4 rounded border-default bg-inset text-accent" />
-                      </label>
+                  <!-- Advanced: Rebuild MKV Container (Fix Seeking) -->
+                  <div x-show="!editorIsMp4" class="flex items-center justify-between gap-3 px-4 py-3.5">
+                    <div class="min-w-0">
+                      <p class="text-xs font-medium text-ink-primary">Rebuild container (fix seeking)</p>
+                      <p class="mt-0.5 text-xs text-ink-muted">
+                        Forces full lossless remux — rewrites seek index (Cues) &amp; bitrate tags. Disables Instant Edit.
+                      </p>
                     </div>
+                    <button type="button" role="switch" aria-label="Rebuild container to fix seeking"
+                      :aria-checked="editor.rebuildContainer ? 'true' : 'false'"
+                      @click="editor.rebuildContainer = !editor.rebuildContainer"
+                      class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition"
+                      :class="editor.rebuildContainer ? 'bg-accent' : 'bg-[var(--color-border-strong)]'">
+                      <span class="inline-block h-4 w-4 transform rounded-full bg-white transition"
+                        :class="editor.rebuildContainer ? 'translate-x-6' : 'translate-x-1'"></span>
+                    </button>
                   </div>
 
-                  <!-- Advanced: Per-Track Language & Flags -->
-                  <div class="px-4 py-3.5 space-y-2.5">
-                    <h3 class="text-xs font-medium text-ink-secondary">Per-Track Fine-Tuning</h3>
-                    <div class="ui-list-group">
-                      <template x-for="track in editor.tracks" :key="`adv-${track.id}`">
-                        <div class="ui-row flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                          <span class="ui-num font-mono text-xs text-ink-primary"
-                            x-text="`#${track.id} • ${Ed.formatTrackBadge(track)}`"></span>
-                          <div class="flex flex-wrap items-center gap-2">
-                            <select x-model="track.language" aria-label="Track language"
-                              class="ui-select select-dark h-8 min-h-[32px] w-auto py-1 pl-2.5 font-mono text-xs">
-                              <template
-                                x-for="lang in Ed.getLanguageOptionsFor(track.language, track.original_language)"
-                                :key="`${track.id}-${lang.code}`">
-                                <option :value="lang.code" :selected="lang.code === track.language" :title="lang.label"
-                                  x-text="lang.code">
-                                </option>
-                              </template>
-                            </select>
-
-                            <button type="button" @click="track.default_track = !track.default_track"
-                              class="ui-status cursor-pointer transition"
-                              :class="track.default_track ? 'ui-status-ok' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              Default
-                            </button>
-
-                            <button type="button" @click="track.forced_track = !track.forced_track"
-                              class="ui-status cursor-pointer transition"
-                              :class="track.forced_track ? 'ui-status-warn' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              Forced
-                            </button>
-
-                            <button type="button" x-show="track.type === 'subtitles'"
-                              @click="track.flag_hearing_impaired = !track.flag_hearing_impaired"
-                              :aria-pressed="track.flag_hearing_impaired ? 'true' : 'false'"
-                              title="Hearing Impaired / SDH subtitles" class="ui-status cursor-pointer transition"
-                              :class="track.flag_hearing_impaired ? 'ui-status-info' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              SDH / HI
-                            </button>
-
-                            <button type="button" x-show="track.type === 'audio' || track.type === 'subtitles'"
-                              @click="toggleTrackCommentaryFlag(track)"
-                              :aria-pressed="track.flag_commentary ? 'true' : 'false'"
-                              title="Director or cast commentary track" class="ui-status cursor-pointer transition"
-                              :class="track.flag_commentary ? 'ui-status-warn' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              Commentary
-                            </button>
-
-                            <button type="button" x-show="track.type === 'video' || track.type === 'audio'"
-                              @click="track.flag_original = !track.flag_original"
-                              :aria-pressed="track.flag_original ? 'true' : 'false'" title="Original language track"
-                              class="ui-status cursor-pointer transition"
-                              :class="track.flag_original ? 'ui-status-ok' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              Original
-                            </button>
-
-                            <button type="button" x-show="track.type === 'audio'"
-                              @click="track.flag_visual_impaired = !track.flag_visual_impaired"
-                              :aria-pressed="track.flag_visual_impaired ? 'true' : 'false'"
-                              title="Audio Description / Visually Impaired" class="ui-status cursor-pointer transition"
-                              :class="track.flag_visual_impaired ? 'ui-status-info' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
-                              AD
-                            </button>
-                          </div>
-                        </div>
-                      </template>
-                    </div>
+                  <div x-show="editorIsMp4" class="px-4 py-3 text-xs text-ink-muted">
+                    MP4 sources always perform a full lossless MKV container remux automatically.
                   </div>
                 </div>
               </div>
@@ -8567,6 +8582,18 @@
                         <option value="save_as">Save As (Choose Destination Folder…)</option>
                       </select>
                     </div>
+
+                    <label class="flex items-start justify-between gap-2.5 pt-1 cursor-pointer">
+                      <span class="min-w-0">
+                        <span class="block font-medium text-ink-primary">Rebuild MKV container (fix seeking)</span>
+                        <span class="block text-[11px] text-ink-muted">Force full lossless remux even if tracks need no changes</span>
+                      </span>
+                      <input id="batch-rebuild-container-checkbox" type="checkbox"
+                        x-model="batchModal.rule.container.rebuild_container"
+                        @change="onBatchRuleChange(C.BATCH.OVERRIDE_REBUILD_CONTAINER)"
+                        aria-label="Rebuild MKV container to fix seeking"
+                        class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-surface text-accent" />
+                    </label>
 
                     <div x-show="batchModal.rule.output_mode === C.EDITOR.OUTPUT_SAVE_AS" class="space-y-2">
                       <div class="flex items-center gap-1.5">

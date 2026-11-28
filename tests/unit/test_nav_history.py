@@ -533,3 +533,156 @@ class TestAppMobileBackGestureFlow:
         assert out["dirAfterJobsBack"] == "/path a"
         assert out["deskOverlayDepth"] == 0
         assert out["deskDirAfterBack"] == "/path a"
+
+    def test_mobile_overlay_swap_context_or_bulk_menu_to_delete_modal_preserves_folder_with_async_history_go(
+        self,
+    ) -> None:
+        """Regression test: closing context/bulk menu while opening delete modal must reuse the
+        top overlay slot in-place so real-browser async history.go(-k) never overshoots back to root."""
+        script = f"""
+        const fs = require("fs");
+        const vm = require("vm");
+        const ctx = {{ window: null, globalThis: null }};
+        ctx.window = ctx;
+        ctx.globalThis = ctx;
+        vm.createContext(ctx);
+        for (const f of ["constants.js", "nav_history.js"]) {{
+          vm.runInContext(fs.readFileSync({json.dumps(str(JS_DIR))} + "/" + f, "utf8"), ctx, {{ filename: f }});
+        }}
+        const NH = ctx.MKVForgeNavHistory;
+
+        // Real-browser faithful mock: history.go(delta) moves idx ASYNCHRONOUSLY on a task/microtask!
+        function createAsyncBrowserWin(initialEntries) {{
+          const entries = initialEntries.map((h) => ({{ state: NH.createRouteState(), hash: h }}));
+          let idx = entries.length - 1;
+          const listeners = {{ popstate: [], hashchange: [] }};
+          let goCalls = 0;
+          const win = {{
+            innerWidth: 390,
+            location: {{
+              get hash() {{ return entries[idx].hash; }},
+            }},
+            history: {{
+              get state() {{ return entries[idx].state; }},
+              pushState(state, _t, url) {{
+                entries.splice(idx + 1);
+                entries.push({{ state, hash: String(url) }});
+                idx = entries.length - 1;
+              }},
+              replaceState(state, _t, url) {{
+                entries[idx] = {{ state, hash: String(url) }};
+              }},
+              go(delta) {{
+                goCalls += 1;
+                queueMicrotask(() => {{
+                  const prevHash = entries[idx].hash;
+                  const target = idx + delta;
+                  if (target < 0 || target >= entries.length) return;
+                  idx = target;
+                  const ev = {{ state: entries[idx].state }};
+                  for (const fn of listeners.popstate) fn(ev);
+                  if (entries[idx].hash !== prevHash) {{
+                    for (const fn of listeners.hashchange) fn();
+                  }}
+                }});
+              }},
+            }},
+            addEventListener(type, fn) {{
+              if (listeners[type]) listeners[type].push(fn);
+            }},
+            _meta() {{ return {{ idx, len: entries.length, hash: entries[idx].hash, goCalls }}; }},
+          }};
+          return win;
+        }}
+
+        const flush = () => new Promise((r) => setTimeout(r, 10));
+
+        (async () => {{
+          // Scenario 1: /Movies -> Context Menu -> Delete... -> Confirm Delete
+          const win1 = createAsyncBrowserWin(["#/library", "#/library?folder=%2FMovies"]);
+          const nav1 = NH.createMobileNavManager({{ win: win1 }});
+          let hashChanges1 = 0;
+          win1.addEventListener("popstate", (ev) => nav1.handlePopState(ev));
+          win1.addEventListener("hashchange", () => {{ hashChanges1 += 1; }});
+
+          nav1.reconcile(["context_menu"]);
+          nav1.reconcile(["delete_modal"]); // Must replaceState in-place (zero history.go!)
+          const goCountDuringSwap = win1._meta().goCalls;
+          nav1.reconcile([]); // Confirm delete closes modal
+          await flush();
+          const afterContextDelete = win1._meta();
+
+          // Scenario 2: /Movies -> Select -> 3-dot Bulk Menu -> Delete... -> Confirm Delete
+          const win2 = createAsyncBrowserWin(["#/library", "#/library?folder=%2FMovies"]);
+          const nav2 = NH.createMobileNavManager({{ win: win2 }});
+          let hashChanges2 = 0;
+          win2.addEventListener("popstate", (ev) => nav2.handlePopState(ev));
+          win2.addEventListener("hashchange", () => {{ hashChanges2 += 1; }});
+
+          nav2.reconcile(["selection"]);
+          nav2.reconcile(["selection", "bulk_actions_menu"]);
+          nav2.reconcile(["selection", "delete_modal"]); // In-place replaceState on top slot
+          nav2.reconcile([]); // Confirm delete clears selection + modal
+          await flush();
+          const afterBulkDelete = win2._meta();
+
+          // Scenario 3: Multi-pop + replace (2 overlays close while 1 new overlay opens)
+          const win3 = createAsyncBrowserWin(["#/library", "#/library?folder=%2FMovies"]);
+          const nav3 = NH.createMobileNavManager({{ win: win3 }});
+          win3.addEventListener("popstate", (ev) => nav3.handlePopState(ev));
+          nav3.reconcile(["selection"]);
+          nav3.reconcile(["selection", "bulk_actions_menu"]);
+          nav3.reconcile(["delete_modal"]); // popCount=2, toPush=["delete_modal"]
+          await flush();
+          const midMulti = {{ depth: nav3.getDepth(), keys: nav3.getPushedKeys(), hash: win3._meta().hash }};
+          nav3.reconcile([]);
+          await flush();
+          const afterMultiClose = win3._meta();
+
+          // Scenario 4: Rapid reconcile while async history.go(-1) is still in flight
+          const win4 = createAsyncBrowserWin(["#/library", "#/library?folder=%2FMovies"]);
+          const nav4 = NH.createMobileNavManager({{ win: win4 }});
+          win4.addEventListener("popstate", (ev) => nav4.handlePopState(ev));
+          nav4.reconcile(["context_menu"]);
+          nav4.reconcile([]); // Starts async history.go(-1)
+          nav4.reconcile(["delete_modal"]); // Arrives BEFORE popstate -> serialized cleanly!
+          await flush();
+          const afterSerialized = {{ depth: nav4.getDepth(), keys: nav4.getPushedKeys(), hash: win4._meta().hash }};
+          nav4.reconcile([]);
+          await flush();
+          const afterSerializedClose = win4._meta();
+
+          console.log(JSON.stringify({{
+            goCountDuringSwap,
+            afterContextDelete,
+            hashChanges1,
+            afterBulkDelete,
+            hashChanges2,
+            midMulti,
+            afterMultiClose,
+            afterSerialized,
+            afterSerializedClose,
+          }}));
+        }})();
+        """
+        out = _run_node(script)
+        assert out["goCountDuringSwap"] == 0
+        assert out["afterContextDelete"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterContextDelete"]["idx"] == 1
+        assert out["hashChanges1"] == 0
+
+        assert out["afterBulkDelete"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterBulkDelete"]["idx"] == 1
+        assert out["hashChanges2"] == 0
+
+        assert out["midMulti"]["depth"] == 1
+        assert out["midMulti"]["keys"] == ["delete_modal"]
+        assert out["midMulti"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterMultiClose"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterMultiClose"]["idx"] == 1
+
+        assert out["afterSerialized"]["depth"] == 1
+        assert out["afterSerialized"]["keys"] == ["delete_modal"]
+        assert out["afterSerialized"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterSerializedClose"]["hash"] == "#/library?folder=%2FMovies"
+        assert out["afterSerializedClose"]["idx"] == 1

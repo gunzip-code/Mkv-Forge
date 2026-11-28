@@ -2728,6 +2728,91 @@
         return Ed.isInstantHeaderEditEligible(this.editor, this.editorFile);
       },
 
+      get editorAdvancedActiveCount() {
+        return Ed.countAdvancedActiveOptions(this.editor, this.editorFile);
+      },
+
+      get editorAllAttachmentsKept() {
+        if (
+          !this.editor ||
+          !Array.isArray(this.editor.attachments) ||
+          this.editor.attachments.length === 0
+        ) {
+          return false;
+        }
+        return this.editor.attachments.every((att) => att.enabled);
+      },
+
+      toggleTrackFlagsDrawer(track) {
+        if (!track || !track.enabled) return;
+        track.flagsOpen = !track.flagsOpen;
+      },
+
+      _resolveScrollBehavior() {
+        const S = C.UI_SCROLL;
+        if (
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+          return S.BEHAVIOR_AUTO;
+        }
+        return S.BEHAVIOR_SMOOTH;
+      },
+
+      _scrollElementIntoModalView(containerEl, targetEl) {
+        if (!targetEl) return;
+        const S = C.UI_SCROLL;
+        const behavior = this._resolveScrollBehavior();
+        const padPx = S.PANEL_BOTTOM_PADDING_PX;
+
+        if (
+          containerEl &&
+          typeof containerEl.getBoundingClientRect === "function" &&
+          typeof targetEl.getBoundingClientRect === "function"
+        ) {
+          const containerRect = containerEl.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const overflowBottom = targetRect.bottom - containerRect.bottom;
+          if (overflowBottom > 0) {
+            const nextTop = containerEl.scrollTop + overflowBottom + padPx;
+            if (typeof containerEl.scrollTo === "function") {
+              containerEl.scrollTo({ top: nextTop, behavior });
+            } else {
+              containerEl.scrollTop = nextTop;
+            }
+          }
+          return;
+        }
+
+        if (typeof targetEl.scrollIntoView === "function") {
+          targetEl.scrollIntoView({
+            behavior,
+            block: S.BLOCK_END,
+          });
+        }
+      },
+
+      toggleEditorAdvanced() {
+        if (!this.editor) return;
+        const willOpen = !this.editor.advancedOpen;
+        this.editor.advancedOpen = willOpen;
+        if (!willOpen) return;
+
+        const scrollIntoView = () => {
+          const refs = this.$refs || {};
+          this._scrollElementIntoModalView(
+            refs.editorScrollBody || null,
+            refs.editorAdvancedPanel || null
+          );
+        };
+        if (typeof this.$nextTick === "function") {
+          this.$nextTick(scrollIntoView);
+        } else {
+          Promise.resolve().then(scrollIntoView);
+        }
+      },
+
       get editorDraftAudioDynamicsOption() {
         const mode =
           (this.addAudioDraft && this.addAudioDraft.audioDynamics) ||

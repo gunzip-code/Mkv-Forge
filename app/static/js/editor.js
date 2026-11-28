@@ -908,6 +908,7 @@
             ? Number(t.size_bytes)
             : null,
         enabled: true,
+        flagsOpen: false,
       }));
 
     const initialOrderIds = editableTracks.map((t) => t.id);
@@ -980,6 +981,7 @@
         filename: defaultSaveAsFilename,
         deleteOriginal: false,
       },
+      rebuildContainer: false,
       advancedOpen: false,
       confirmNoVideo: false,
     };
@@ -1455,8 +1457,31 @@
     return keptSource + (hasNewAudio ? 1 : 0) + importedCount;
   }
 
+  function countActiveTrackFlags(track) {
+    if (!track || typeof track !== "object") return 0;
+    let count = 0;
+    if (track.default_track) count += 1;
+    if (track.forced_track) count += 1;
+    if (track.flag_hearing_impaired) count += 1;
+    if (track.flag_commentary) count += 1;
+    if (track.flag_original) count += 1;
+    if (track.flag_visual_impaired) count += 1;
+    return count;
+  }
+
+  function countAdvancedActiveOptions(editorState, fileDetail) {
+    if (!editorState || !fileDetail) return 0;
+    if (!isMp4File(fileDetail) && Boolean(editorState.rebuildContainer)) {
+      return 1;
+    }
+    return 0;
+  }
+
   function hasPendingChanges(editorState, fileDetail) {
     if (!editorState || !fileDetail) return false;
+    if (Boolean(editorState.rebuildContainer) && !isMp4File(fileDetail)) {
+      return true;
+    }
     if (editorState.audioFix.enabled && findSelectedSourceAudio(editorState)) {
       return true;
     }
@@ -1514,6 +1539,7 @@
 
   function isInstantHeaderEditEligible(editorState, fileDetail) {
     if (!editorState || !fileDetail) return false;
+    if (Boolean(editorState.rebuildContainer)) return false;
     if (!hasPendingChanges(editorState, fileDetail)) return false;
     if (isMp4File(fileDetail)) return false;
     if (editorState.outputMode !== EDITOR.OUTPUT_REPLACE) return false;
@@ -1637,6 +1663,10 @@
     const excludedCount = editorState.tracks.filter((t) => !t.enabled).length;
     if (excludedCount > 0) {
       parts.push(`Drop ${excludedCount} ${excludedCount === 1 ? "Track" : "Tracks"}`);
+    }
+
+    if (Boolean(editorState.rebuildContainer) && !isMp4File(fileDetail)) {
+      parts.push("Rebuild MKV container");
     }
 
     const preview = buildOutputPreview(editorState, fileDetail);
@@ -1895,6 +1925,7 @@
           editorState.outputMode === EDITOR.OUTPUT_SAVE_AS
             ? Boolean(editorState.saveAs && editorState.saveAs.deleteOriginal)
             : false,
+        prefer_instant_edit: !Boolean(editorState.rebuildContainer),
       },
     };
   }
@@ -1944,6 +1975,8 @@
     buildDisplayTracks,
     hasUncheckedAllVideo,
     countEffectiveKeptTracks,
+    countActiveTrackFlags,
+    countAdvancedActiveOptions,
     hasPendingChanges,
     isInstantHeaderEditEligible,
     buildPendingSummary,

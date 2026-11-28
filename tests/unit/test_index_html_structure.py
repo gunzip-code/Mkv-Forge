@@ -190,16 +190,16 @@ class TestIndexHtmlStructure:
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
         assert "/static/css/app.css?v=0.1.0-p19.1" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.4" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.6" in html
         assert "/static/js/api.js?v=0.1.0-p19.4" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.1" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.8" in html
-        assert "/static/js/nav_history.js?v=0.1.0-p18.13" in html
+        assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/formatters.js?v=0.1.0-p18.18" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
-        assert "/static/js/editor.js?v=0.1.0-p19.1" in html
-        assert "/static/js/app.js?v=0.1.0-p19.4" in html
-        assert "/static/js/batch.js?v=0.1.0-p18.23" in html
+        assert "/static/js/editor.js?v=0.1.0-p19.5" in html
+        assert "/static/js/app.js?v=0.1.0-p19.6" in html
+        assert "/static/js/batch.js?v=0.1.0-p19.5" in html
         assert html.index(
             "/static/js/chapters.js") < html.index("/static/js/editor.js")
         assert html.index(
@@ -493,7 +493,7 @@ class TestIndexHtmlStructure:
         )
 
         # Every track/modal/settings language dropdown preserves arbitrary ISO 639-2/B & BCP-47 codes
-        assert "Ed.getLanguageOptionsFor(track.language, track.original_language)" in html
+        assert "Ed.getLanguageOptionsFor(row.track.language, row.track.original_language)" in html
         assert "Ed.getLanguageOptionsFor(userSettings.preferred_language)" in html
         assert "Ed.getLanguageOptionsFor(addAudioDraft.language)" in html
         assert "Ed.getLanguageOptionsFor(importTrackModal.language)" in html
@@ -512,9 +512,9 @@ class TestIndexHtmlStructure:
         assert "runContextMenuAction('chapters')" in html
         assert "openEditor(file, { openChapters = false } = {})" in app_js
 
-        # 2. Editor Section 1 Chapters row is always visible & synced with Strip Chapters
+        # 2. Editor Section 1 Chapters row is always visible (single source of truth; no duplicate in Advanced)
         assert "Ed.setStripChapters(editor, !$event.target.checked)" in html
-        assert "Ed.setStripChapters(editor, $event.target.checked)" in html
+        assert "Deep Container Stripping" not in html
         assert "+ Add Chapters" in html
         assert "Will Clear" in html
 

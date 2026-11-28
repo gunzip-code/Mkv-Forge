@@ -1469,6 +1469,7 @@ class BatchContainerRule(BaseModel):
     strip_attachments: bool = False
     strip_chapters: bool = False
     smart_fill_track_names: bool = False
+    rebuild_container: bool = False
 
 
 class BatchAudioRule(BaseModel):
@@ -1561,6 +1562,7 @@ class BatchFileOverride(BaseModel):
     strip_attachments: bool | None = None
     strip_chapters: bool | None = None
     smart_fill_track_names: bool | None = None
+    rebuild_container: bool | None = None
     output_filename: str | None = Field(
         default=None,
         max_length=AppConstants.BATCH_RENAME_MAX_FILENAME_LEN,

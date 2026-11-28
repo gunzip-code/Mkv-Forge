@@ -36,6 +36,7 @@
     OVERRIDE_STRIP_ATTACHMENTS: "strip_attachments",
     OVERRIDE_STRIP_CHAPTERS: "strip_chapters",
     OVERRIDE_SMART_FILL_NAMES: "smart_fill_track_names",
+    OVERRIDE_REBUILD_CONTAINER: "rebuild_container",
     OVERRIDE_OUTPUT_FILENAME: "output_filename",
     TAB_AUDIO: "audio",
     TAB_METADATA: "metadata",
@@ -128,6 +129,7 @@
         strip_attachments: removeMetadata,
         strip_chapters: false,
         smart_fill_track_names: true,
+        rebuild_container: false,
       },
       audio: {
         enabled: true,
@@ -199,6 +201,7 @@
           c.smart_fill_track_names !== undefined
             ? Boolean(c.smart_fill_track_names)
             : base.container.smart_fill_track_names,
+        rebuild_container: Boolean(c.rebuild_container),
       },
       audio: {
         enabled: a.enabled !== undefined ? Boolean(a.enabled) : true,
@@ -580,8 +583,15 @@
         : rule.output_mode === EDITOR.OUTPUT_SAVE_AS
           ? "Save As"
           : "Keep Both";
+    const parts = [modeLabel];
+    if (rule.container && rule.container.rebuild_container) {
+      parts.push("Rebuild");
+    }
     const hasRename = Boolean(rule.rename && rule.rename.enabled && String(rule.rename.pattern || "").trim());
-    return hasRename ? `${modeLabel} · Rename` : modeLabel;
+    if (hasRename) {
+      parts.push("Rename");
+    }
+    return parts.join(" · ");
   }
 
   function formatPlanStageBadge(item) {

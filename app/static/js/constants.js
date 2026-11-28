@@ -490,6 +490,13 @@ window.MKVForgeConstants = Object.freeze({
     TRIGGER_GAP_PX: 6,
   }),
 
+  UI_SCROLL: Object.freeze({
+    BEHAVIOR_SMOOTH: "smooth",
+    BEHAVIOR_AUTO: "auto",
+    BLOCK_END: "end",
+    PANEL_BOTTOM_PADDING_PX: 12,
+  }),
+
   LIBRARY_VIEWS: Object.freeze({
     DIR: "dir",
     LIST: "list",
@@ -1224,6 +1231,7 @@ window.MKVForgeConstants = Object.freeze({
     OVERRIDE_STRIP_ATTACHMENTS: "strip_attachments",
     OVERRIDE_STRIP_CHAPTERS: "strip_chapters",
     OVERRIDE_SMART_FILL_NAMES: "smart_fill_track_names",
+    OVERRIDE_REBUILD_CONTAINER: "rebuild_container",
     OVERRIDE_OUTPUT_FILENAME: "output_filename",
     TAB_AUDIO: "audio",
     TAB_METADATA: "metadata",

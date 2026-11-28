@@ -1074,6 +1074,13 @@ def compile_batch_rule_for_file(
         else bool(rule.container.strip_chapters)
     ) and has_chapters
 
+    default_rebuild_container = bool(rule.container.rebuild_container and not is_mp4)
+    effective_rebuild_container = (
+        bool(override.rebuild_container)
+        if override is not None and override.rebuild_container is not None
+        else bool(rule.container.rebuild_container)
+    ) and not is_mp4
+
     # ------------------------------------------------------------------
     # 3b. Evaluate Output Destination (Save As) & Batch / Inline Rename
     # ------------------------------------------------------------------
@@ -1128,6 +1135,7 @@ def compile_batch_rule_for_file(
         or strip_track_needed
         or strip_att_needed
         or strip_chap_needed
+        or effective_rebuild_container
         or is_mp4
         or is_renamed
         or is_save_as_mode
@@ -1411,6 +1419,28 @@ def compile_batch_rule_for_file(
         )
     )
 
+    if not is_mp4 and (
+        default_rebuild_container
+        or effective_rebuild_container
+        or (override is not None and override.rebuild_container is not None)
+    ):
+        chips.append(
+            BatchFileChip(
+                chip_id="tag:rebuild_container",
+                category=AppConstants.BATCH_CHIP_CAT_TAG,  # type: ignore[arg-type]
+                label="Rebuild container",
+                detail="Force full lossless MKV remux (refreshes SeekHead, Cues & bitrate tags)",
+                selected=effective_rebuild_container,
+                default_selected=default_rebuild_container,
+                overridden=(
+                    override is not None
+                    and override.rebuild_container is not None
+                    and effective_rebuild_container != default_rebuild_container
+                ),
+                override_key=AppConstants.BATCH_OVERRIDE_REBUILD_CONTAINER,
+            )
+        )
+
     has_overrides = any(c.overridden for c in chips) or is_inline_rename_override
 
     has_any_effective_change = (
@@ -1456,6 +1486,7 @@ def compile_batch_rule_for_file(
         output_mode=effective_output_mode,  # type: ignore[arg-type]
         output_path=effective_output_path,
         delete_original=effective_delete_original,
+        prefer_instant_edit=not effective_rebuild_container,
     )
 
     # Build human-readable change chips

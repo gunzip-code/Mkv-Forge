@@ -87,6 +87,8 @@
     let pushedLayers = []; // Array<{ id: number, key: string, stale: boolean }>
     let pendingProgrammaticPops = 0;
     let pendingRouteNav = null; // { hash: string, onApplied?: Function } | null
+    let pendingOverlayReplace = null; // { keys: string[] } | null
+    let pendingReconcileKeys = null; // string[] | null
 
     function _activeIndexById(layerId) {
       for (let i = 0; i < pushedLayers.length; i += 1) {
@@ -102,22 +104,21 @@
       return false;
     }
 
-    function _unwindTrailingStaleOrRemoved(activeSet) {
-      // Mark any non-active entries stale first
-      for (let i = 0; i < pushedLayers.length; i += 1) {
-        if (!activeSet.has(pushedLayers[i].key)) {
-          pushedLayers[i].stale = true;
+    function _pushOverlayKeys(keys, { replaceFirst = false } = {}) {
+      if (!Array.isArray(keys) || keys.length === 0) return;
+      const hash = _currentHash(win);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (_hasKey(key)) continue;
+        const id = nextLayerId;
+        nextLayerId += 1;
+        pushedLayers.push({ id, key, stale: false });
+        const state = createOverlayState(id, key);
+        if (i === 0 && replaceFirst && _canReplaceState(win)) {
+          win.history.replaceState(state, "", hash);
+        } else if (_canPushState(win)) {
+          win.history.pushState(state, "", hash);
         }
-      }
-      // Count contiguous stale entries at the top of the stack
-      let popCount = 0;
-      while (pushedLayers.length > 0 && pushedLayers[pushedLayers.length - 1].stale) {
-        pushedLayers.pop();
-        popCount += 1;
-      }
-      if (popCount > 0 && _canHistoryGo(win)) {
-        pendingProgrammaticPops += 1;
-        win.history.go(-popCount);
       }
     }
 
@@ -127,23 +128,59 @@
             .map((k) => String(k || "").trim())
             .filter((k) => k.length > 0)
         : [];
-      const activeSet = new Set(normalized);
 
-      // Always unwind any already-pushed layers that closed (even if viewport resized)
-      _unwindTrailingStaleOrRemoved(activeSet);
-
-      // Only push new transient overlay sentinels on mobile viewports
-      if (!isMobileViewport(win) || !_canPushState(win)) {
+      // Serialize history mutations while an async history.go(-k) is in flight so
+      // a synchronous pushState can never race ahead of a queued browser pop.
+      if (pendingProgrammaticPops > 0) {
+        pendingReconcileKeys = normalized;
         return;
       }
 
-      const hash = _currentHash(win);
-      for (const key of normalized) {
-        if (_hasKey(key)) continue;
-        const id = nextLayerId;
-        nextLayerId += 1;
-        pushedLayers.push({ id, key, stale: false });
-        win.history.pushState(createOverlayState(id, key), "", hash);
+      const activeSet = new Set(normalized);
+
+      // Mark any non-active pushed entries stale, then pop contiguous stale tail
+      for (let i = 0; i < pushedLayers.length; i += 1) {
+        if (!activeSet.has(pushedLayers[i].key)) {
+          pushedLayers[i].stale = true;
+        }
+      }
+      let popCount = 0;
+      while (pushedLayers.length > 0 && pushedLayers[pushedLayers.length - 1].stale) {
+        pushedLayers.pop();
+        popCount += 1;
+      }
+
+      const canPushMobile = isMobileViewport(win) && _canPushState(win);
+      const toPush = canPushMobile
+        ? normalized.filter((key) => !_hasKey(key))
+        : [];
+
+      if (popCount > 0 && toPush.length > 0) {
+        if (popCount === 1 && _canReplaceState(win)) {
+          // Reuse the single closed overlay slot synchronously in place (zero async go race)
+          _pushOverlayKeys(toPush, { replaceFirst: true });
+          return;
+        }
+        if (popCount > 1 && _canHistoryGo(win) && _canReplaceState(win)) {
+          // Unwind popCount - 1 entries first, then replace the remaining slot on popstate
+          pendingProgrammaticPops += 1;
+          pendingOverlayReplace = { keys: toPush };
+          win.history.go(-(popCount - 1));
+          return;
+        }
+      }
+
+      if (popCount > 0 && _canHistoryGo(win)) {
+        pendingProgrammaticPops += 1;
+        if (toPush.length > 0) {
+          pendingReconcileKeys = normalized;
+        }
+        win.history.go(-popCount);
+        return;
+      }
+
+      if (toPush.length > 0) {
+        _pushOverlayKeys(toPush, { replaceFirst: false });
       }
     }
 
@@ -171,6 +208,18 @@
       // 2. Ignore programmatic history.go(-k) triggered by UI button close
       if (pendingProgrammaticPops > 0) {
         pendingProgrammaticPops -= 1;
+        if (pendingProgrammaticPops === 0) {
+          if (pendingOverlayReplace) {
+            const replaceJob = pendingOverlayReplace;
+            pendingOverlayReplace = null;
+            _pushOverlayKeys(replaceJob.keys, { replaceFirst: true });
+          }
+          if (pendingReconcileKeys !== null) {
+            const queued = pendingReconcileKeys;
+            pendingReconcileKeys = null;
+            reconcile(queued);
+          }
+        }
         return {
           handled: true,
           dismissedKeys: [],
@@ -256,6 +305,8 @@
 
     function navigateHash(nextHash, { replace = false, onApplied = null } = {}) {
       if (typeof nextHash !== "string" || !nextHash) return false;
+      pendingOverlayReplace = null;
+      pendingReconcileKeys = null;
 
       // Consume any active overlay sentinels cleanly so route nav leaves zero orphans
       if (pushedLayers.length > 0) {

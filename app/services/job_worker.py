@@ -1,8 +1,9 @@
-"""Single-worker sequential SQLite job queue, cancellation, and startup crash recovery."""
+"""Dual-lane sequential SQLite job queue (`media` + `io`), cancellation, and crash recovery."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ from app.services.upload_service import (
     extract_upload_ids_from_tracks,
 )
 from app.services.user_settings import UserSettingsService
+from app.utils.job_lanes import normalize_job_lane, resolve_job_lane
 from app.utils.paths import (
     extract_folder,
     is_mkvforge_temp_file,
@@ -253,8 +255,21 @@ class _AsyncJobProgressPersister:
                 )
 
 
+@dataclass
+class _LaneRuntime:
+    """Isolated execution state for one sequential worker lane (`media` or `io`)."""
+
+    lane: str
+    wake_event: asyncio.Event = field(default_factory=asyncio.Event)
+    worker_task: asyncio.Task[None] | None = None
+    active_job_id: str | None = None
+    cancel_event: asyncio.Event | None = None
+    done_event: asyncio.Event | None = None
+    proc: asyncio.subprocess.Process | None = None
+
+
 class JobWorker:
-    """Single-worker sequential job processor with cancellation and crash recovery."""
+    """Dual-lane sequential job processor (`media` + `io`) with isolated cancellation."""
 
     def __init__(
         self,
@@ -281,24 +296,79 @@ class JobWorker:
         self._user_settings_service = user_settings_service
         self._cancel_grace_sec = cancel_grace_sec
 
-        self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
-        self._worker_task: asyncio.Task[None] | None = None
+        self._lanes: dict[str, _LaneRuntime] = {
+            lane: _LaneRuntime(lane=lane) for lane in AppConstants.JOB_LANES
+        }
 
-        self._active_job_id: str | None = None
-        self._active_cancel_event: asyncio.Event | None = None
-        self._active_done_event: asyncio.Event | None = None
-        self._active_proc: asyncio.subprocess.Process | None = None
+    @property
+    def _media_lane(self) -> _LaneRuntime:
+        return self._lanes[AppConstants.JOB_LANE_MEDIA]
+
+    @property
+    def _active_job_id(self) -> str | None:
+        return self._media_lane.active_job_id
+
+    @_active_job_id.setter
+    def _active_job_id(self, value: str | None) -> None:
+        self._media_lane.active_job_id = value
+
+    @property
+    def _active_cancel_event(self) -> asyncio.Event | None:
+        return self._media_lane.cancel_event
+
+    @_active_cancel_event.setter
+    def _active_cancel_event(self, value: asyncio.Event | None) -> None:
+        self._media_lane.cancel_event = value
+
+    @property
+    def _active_done_event(self) -> asyncio.Event | None:
+        return self._media_lane.done_event
+
+    @_active_done_event.setter
+    def _active_done_event(self, value: asyncio.Event | None) -> None:
+        self._media_lane.done_event = value
+
+    @property
+    def _active_proc(self) -> asyncio.subprocess.Process | None:
+        return self._media_lane.proc
+
+    @_active_proc.setter
+    def _active_proc(self, value: asyncio.subprocess.Process | None) -> None:
+        self._media_lane.proc = value
 
     @property
     def is_running(self) -> bool:
-        """Return True if the background worker loop is active."""
-        return self._worker_task is not None and not self._worker_task.done()
+        """Return True if at least one background lane worker loop is active."""
+        return any(
+            rt.worker_task is not None and not rt.worker_task.done()
+            for rt in self._lanes.values()
+        )
+
+    @property
+    def active_job_ids(self) -> dict[str, str]:
+        """Return mapping of currently running `{lane: job_id}` across all lanes."""
+        return {
+            lane: rt.active_job_id
+            for lane, rt in self._lanes.items()
+            if rt.active_job_id is not None
+        }
 
     @property
     def active_job_id(self) -> str | None:
-        """Return the ID of the job currently being executed, if any."""
-        return self._active_job_id
+        """Return the primary active job ID (`media` lane preferred, then `io`), if any."""
+        for lane in AppConstants.JOB_LANES:
+            active_id = self._lanes[lane].active_job_id
+            if active_id is not None:
+                return active_id
+        return None
+
+    def _find_active_lane(self, job_id: str) -> _LaneRuntime | None:
+        """Locate the lane runtime currently executing `job_id`, if any."""
+        for runtime in self._lanes.values():
+            if runtime.active_job_id == job_id:
+                return runtime
+        return None
 
     def _extract_upload_ids_from_job_row(self, job_row: dict[str, Any]) -> list[str]:
         """Parse persisted `config_json` and return any staged upload IDs owned by the job."""
@@ -369,31 +439,35 @@ class JobWorker:
         return stale_jobs, removed_temps
 
     def start(self) -> None:
-        """Start the single background worker loop if not already started."""
-        if self.is_running:
-            return
+        """Start background worker loops for all lanes (`media` + `io`)."""
         self._stop_event.clear()
-        self._worker_task = asyncio.create_task(self._worker_loop())
-        self._wake_event.set()
+        for lane, runtime in self._lanes.items():
+            if runtime.worker_task is None or runtime.worker_task.done():
+                runtime.worker_task = asyncio.create_task(self._lane_loop(lane))
+            runtime.wake_event.set()
 
     async def shutdown(self) -> None:
-        """Stop the worker loop gracefully and terminate any active subprocess."""
-        # Only set `_stop_event` (NOT `_active_cancel_event`) so `_execute_job`
+        """Stop all worker lanes gracefully and terminate any active subprocesses."""
+        # Only set `_stop_event` (NOT lane `cancel_event`) so `_execute_job`
         # distinguishes a container restart from an explicit user cancellation.
         self._stop_event.set()
-        if self._active_proc is not None:
-            await terminate_subprocess(
-                self._active_proc,
-                grace_sec=self._cancel_grace_sec,
-            )
+        for runtime in self._lanes.values():
+            if runtime.proc is not None:
+                await terminate_subprocess(
+                    runtime.proc,
+                    grace_sec=self._cancel_grace_sec,
+                )
 
-        self._wake_event.set()
-        if self._worker_task is not None:
-            try:
-                await self._worker_task
-            except asyncio.CancelledError:
-                pass
-            self._worker_task = None
+        for runtime in self._lanes.values():
+            runtime.wake_event.set()
+
+        for runtime in self._lanes.values():
+            if runtime.worker_task is not None:
+                try:
+                    await runtime.worker_task
+                except asyncio.CancelledError:
+                    pass
+                runtime.worker_task = None
 
         self._broker.close()
 
@@ -406,7 +480,7 @@ class JobWorker:
         created_by_name: str = AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME,
         batch_id: str | None = None,
     ) -> dict[str, Any]:
-        """Validate path, enforce duplicate guard, persist queued job, and wake worker."""
+        """Validate path, enforce cross-lane duplicate guard, persist job, and wake its lane."""
         resolved = await asyncio.to_thread(
             safe_resolve_path, filepath, self._settings.storage_dir
         )
@@ -418,6 +492,7 @@ class JobWorker:
         if existing is not None:
             raise DuplicateJobError(str(existing["id"]), rel_filepath)
 
+        lane = resolve_job_lane(config.operation)
         job_id = str(uuid.uuid4())
         row = await asyncio.to_thread(
             self._job_repo.create_job,
@@ -427,12 +502,13 @@ class JobWorker:
             created_by_user_id=created_by_user_id,
             created_by_name=created_by_name,
             batch_id=batch_id,
+            lane=lane,
         )
-        self._wake_event.set()
+        self._lanes[lane].wake_event.set()
         return row
 
     async def cancel_job(self, job_id: str) -> dict[str, Any] | None:
-        """Cancel a queued or currently running job.
+        """Cancel a queued or currently running job without interrupting other lanes.
 
         Returns the updated job row, or `None` if `job_id` does not exist.
         Raises `JobNotCancellableError` if the job is already terminal.
@@ -450,15 +526,17 @@ class JobWorker:
                 f"Job {job_id} cannot be cancelled in status {status!r}"
             )
 
-        if status == AppConstants.JOB_STATUS_QUEUED and job_id != self._active_job_id:
+        active_runtime = self._find_active_lane(job_id)
+        if status == AppConstants.JOB_STATUS_QUEUED and active_runtime is None:
             await asyncio.to_thread(
                 self._job_repo.mark_cancelled,
                 job_id,
                 error_message=AppConstants.CANCELLED_BY_USER_MESSAGE,
             )
-            # Guard against queued -> running race: if the worker loop claimed
+            # Guard against queued -> running race: if a lane loop claimed
             # this job concurrently, fall through to abort the live execution.
-            if job_id != self._active_job_id:
+            active_runtime = self._find_active_lane(job_id)
+            if active_runtime is None:
                 queued_uploads = self._extract_upload_ids_from_job_row(job_row)
                 if queued_uploads:
                     await asyncio.to_thread(
@@ -467,11 +545,11 @@ class JobWorker:
                 return await asyncio.to_thread(self._job_repo.get_by_id, job_id)
 
         done_event: asyncio.Event | None = None
-        if job_id == self._active_job_id:
-            done_event = self._active_done_event
-            if self._active_cancel_event is not None:
-                self._active_cancel_event.set()
-            proc = self._active_proc
+        if active_runtime is not None:
+            done_event = active_runtime.done_event
+            if active_runtime.cancel_event is not None:
+                active_runtime.cancel_event.set()
+            proc = active_runtime.proc
             if proc is not None:
                 await terminate_subprocess(
                     proc,
@@ -497,30 +575,39 @@ class JobWorker:
         )
         return await asyncio.to_thread(self._job_repo.get_by_id, job_id)
 
-    async def _worker_loop(self) -> None:
-        """Sequentially pull and execute queued jobs one at a time."""
+    async def _lane_loop(self, lane: str) -> None:
+        """Sequentially pull and execute queued jobs belonging to `lane` one at a time."""
+        runtime = self._lanes[lane]
         while not self._stop_event.is_set():
-            job_row = await asyncio.to_thread(self._job_repo.claim_next_queued_job)
+            job_row = await asyncio.to_thread(
+                self._job_repo.claim_next_queued_job,
+                lane=lane,
+            )
             if job_row is None:
-                self._wake_event.clear()
+                runtime.wake_event.clear()
                 if self._stop_event.is_set():
                     break
-                await self._wake_event.wait()
+                await runtime.wake_event.wait()
                 continue
 
-            await self._execute_job(job_row)
+            await self._execute_job(job_row, runtime)
 
-    async def _execute_job(self, job_row: dict[str, Any]) -> None:
-        """Run one claimed job end-to-end with cancel checks, progress, and persistence."""
+    async def _execute_job(
+        self,
+        job_row: dict[str, Any],
+        runtime: _LaneRuntime,
+    ) -> None:
+        """Run one claimed job end-to-end inside its lane with cancel checks and persistence."""
         job_id = str(job_row["id"])
         rel_filepath = str(job_row["filepath"])
+        lane = normalize_job_lane(job_row.get("lane"))
         cancel_event = asyncio.Event()
         done_event = asyncio.Event()
 
-        self._active_job_id = job_id
-        self._active_cancel_event = cancel_event
-        self._active_done_event = done_event
-        self._active_proc = None
+        runtime.active_job_id = job_id
+        runtime.cancel_event = cancel_event
+        runtime.done_event = done_event
+        runtime.proc = None
 
         current_stage: str | None = None
         current_stage_label: str | None = "Starting job"
@@ -537,6 +624,7 @@ class JobWorker:
             filepath=rel_filepath,
             stage=current_stage,
             stage_label=current_stage_label,
+            lane=lane,
         )
 
         def _check_cancelled() -> None:
@@ -555,6 +643,7 @@ class JobWorker:
                 stage=stage,
                 stage_label=stage_label,
                 percent=0,
+                lane=lane,
             )
 
         def _on_progress(
@@ -577,6 +666,7 @@ class JobWorker:
                 percent=bounded,
                 speed=speed,
                 eta=resolved_eta,
+                lane=lane,
             )
 
         def _on_log(line: str) -> None:
@@ -584,10 +674,11 @@ class JobWorker:
                 job_id=job_id,
                 filepath=rel_filepath,
                 log_line=line,
+                lane=lane,
             )
 
         def _on_process_started(proc: asyncio.subprocess.Process) -> None:
-            self._active_proc = proc
+            runtime.proc = proc
             if cancel_event.is_set() or self._stop_event.is_set():
                 try:
                     proc.terminate()
@@ -675,6 +766,7 @@ class JobWorker:
                 stage_label="Completed",
                 percent=100,
                 warnings=result.warnings,
+                lane=lane,
             )
         except JobCancelledError:
             await progress_persister.close_and_drain()
@@ -695,6 +787,7 @@ class JobWorker:
                     stage_label="Interrupted",
                     percent=max(0, last_reported_percent),
                     error_message=AppConstants.CRASH_RECOVERY_ERROR_MESSAGE,
+                    lane=lane,
                 )
             else:
                 await asyncio.to_thread(
@@ -710,6 +803,7 @@ class JobWorker:
                     stage_label="Cancelled",
                     percent=max(0, last_reported_percent),
                     error_message=AppConstants.CANCELLED_BY_USER_MESSAGE,
+                    lane=lane,
                 )
         except Exception as exc:
             await progress_persister.close_and_drain()
@@ -728,11 +822,12 @@ class JobWorker:
                 stage_label="Failed",
                 percent=max(0, last_reported_percent),
                 error_message=error_msg,
+                lane=lane,
             )
         finally:
             await progress_persister.close_and_drain()
-            self._active_proc = None
-            self._active_cancel_event = None
-            self._active_done_event = None
-            self._active_job_id = None
+            runtime.proc = None
+            runtime.cancel_event = None
+            runtime.done_event = None
+            runtime.active_job_id = None
             done_event.set()

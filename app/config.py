@@ -741,10 +741,35 @@ class AppConstants:
     LIBRARY_SUBSCRIBER_QUEUE_MAXSIZE: int = 64
 
     # Job queue & worker
+    JOB_LANE_MEDIA: str = "media"
+    JOB_LANE_IO: str = "io"
+    JOB_LANES: tuple[str, ...] = ("media", "io")
+    ALLOWED_JOB_LANES: frozenset[str] = frozenset({"media", "io"})
+    JOB_IO_OPERATIONS: frozenset[str] = frozenset({"copy", "delete", "move", "rename"})
+    JOB_SSE_MAX_RETAINED_LOG_JOBS: int = 8
     JOB_OP_REMUX: str = "remux"
     JOB_OP_COPY: str = "copy"
+    JOB_OP_DELETE: str = "delete"
+    JOB_OP_MOVE: str = "move"
+    JOB_OP_RENAME: str = "rename"
     JOB_STAGE_COPYING: str = "copying"
     JOB_STAGE_COPYING_LABEL: str = "Copying file"
+    JOB_STAGE_DELETED: str = "deleted"
+    JOB_STAGE_MOVED: str = "moved"
+    JOB_STAGE_RENAMED: str = "renamed"
+    DIAG_SEVERITY_FIX: str = "fix"
+    DIAG_SEVERITY_CLEANUP: str = "cleanup"
+    DIAG_SEVERITY_INFO: str = "info"
+    DIAG_CATEGORY_AUDIO: str = "audio"
+    DIAG_CATEGORY_METADATA: str = "metadata"
+    DIAG_CATEGORY_CONTAINER: str = "container"
+    DIAG_TARGET_CODEC_LABELS: Mapping[str, str] = {
+        "eac3": "E-AC-3",
+        "ac3": "AC-3",
+        "aac": "AAC",
+        "opus": "Opus",
+        "flac": "FLAC",
+    }
     FILE_COPY_CHUNK_BYTES: int = 4 * 1024 * 1024
     FILE_COPY_MIN_CHUNK_BYTES: int = 64 * 1024
     FILE_COPY_PROGRESS_EMIT_INTERVAL_SEC: float = 0.25

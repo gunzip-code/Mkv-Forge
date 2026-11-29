@@ -1163,6 +1163,16 @@ window.MKVForgeConstants = Object.freeze({
     INDETERMINATE_FLOOR_PCT: 4,
   }),
 
+  JOB_LANES: Object.freeze({
+    MEDIA: "media",
+    IO: "io",
+    ORDER: Object.freeze(["media", "io"]),
+    LABELS: Object.freeze({
+      media: "Processing",
+      io: "File I/O",
+    }),
+  }),
+
   PAGINATION: Object.freeze({
     DEFAULT_PAGE: 1,
     DEFAULT_LIMIT: 50,

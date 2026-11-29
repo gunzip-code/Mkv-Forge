@@ -14,6 +14,7 @@ from app.services.playback_profile import (
     evaluate_file_needs_conversion,
 )
 from app.services.thumbnail_service import has_image_attachment_in_raw_json
+from app.utils.job_lanes import normalize_job_lane
 
 
 def utc_now_iso() -> str:
@@ -1467,7 +1468,7 @@ class JobRepository:
     _JOB_COLUMNS: str = """
         id, filepath, output_filepath, status, config_json, stage, progress,
         warnings_json, error_message, created_at, completed_at,
-        created_by_user_id, created_by_name, batch_id
+        created_by_user_id, created_by_name, batch_id, lane
     """
 
     def __init__(self, db: DatabaseManager) -> None:
@@ -1482,9 +1483,11 @@ class JobRepository:
         created_by_user_id: int | None = None,
         created_by_name: str = AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME,
         batch_id: str | None = None,
+        lane: str = AppConstants.JOB_LANE_MEDIA,
     ) -> dict[str, Any]:
         """Insert a new queued job row and return it."""
         now = utc_now_iso()
+        resolved_lane = normalize_job_lane(lane)
         author_name = (
             created_by_name.strip()
             if isinstance(created_by_name, str) and created_by_name.strip()
@@ -1496,9 +1499,9 @@ class JobRepository:
                 INSERT INTO jobs (
                     id, filepath, output_filepath, status, config_json,
                     stage, progress, warnings_json, error_message,
-                    created_at, completed_at, created_by_user_id, created_by_name, batch_id
+                    created_at, completed_at, created_by_user_id, created_by_name, batch_id, lane
                 )
-                VALUES (?, ?, NULL, ?, ?, NULL, 0, NULL, NULL, ?, NULL, ?, ?, ?)
+                VALUES (?, ?, NULL, ?, ?, NULL, 0, NULL, NULL, ?, NULL, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -1509,6 +1512,60 @@ class JobRepository:
                     created_by_user_id,
                     author_name,
                     batch_id,
+                    resolved_lane,
+                ),
+            )
+            row = conn.execute(
+                f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def record_completed_file_op(
+        self,
+        *,
+        job_id: str,
+        filepath: str,
+        config_json: str,
+        stage: str,
+        output_filepath: str | None = None,
+        created_by_user_id: int | None = None,
+        created_by_name: str = AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME,
+        batch_id: str | None = None,
+        lane: str = AppConstants.JOB_LANE_IO,
+    ) -> dict[str, Any]:
+        """Insert an already-completed instant file operation audit row (never queued)."""
+        now = utc_now_iso()
+        resolved_lane = normalize_job_lane(lane)
+        author_name = (
+            created_by_name.strip()
+            if isinstance(created_by_name, str) and created_by_name.strip()
+            else AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME
+        )
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    id, filepath, output_filepath, status, config_json,
+                    stage, progress, warnings_json, error_message,
+                    created_at, completed_at, created_by_user_id, created_by_name, batch_id, lane
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 100, NULL, NULL, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    filepath,
+                    output_filepath,
+                    AppConstants.JOB_STATUS_COMPLETED,
+                    config_json,
+                    stage,
+                    now,
+                    now,
+                    created_by_user_id,
+                    author_name,
+                    batch_id,
+                    resolved_lane,
                 ),
             )
             row = conn.execute(
@@ -1598,19 +1655,36 @@ class JobRepository:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def claim_next_queued_job(self) -> dict[str, Any] | None:
-        """Atomically claim the oldest queued job and mark it running."""
+    def claim_next_queued_job(
+        self,
+        *,
+        lane: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued job (optionally scoped to `lane`) and mark it running."""
         with self._db.connect() as conn:
-            row = conn.execute(
-                f"""
-                SELECT {self._JOB_COLUMNS}
-                FROM jobs
-                WHERE status = ?
-                ORDER BY created_at ASC, rowid ASC
-                LIMIT 1
-                """,
-                (AppConstants.JOB_STATUS_QUEUED,),
-            ).fetchone()
+            if lane is not None:
+                resolved_lane = normalize_job_lane(lane)
+                row = conn.execute(
+                    f"""
+                    SELECT {self._JOB_COLUMNS}
+                    FROM jobs
+                    WHERE status = ? AND lane = ?
+                    ORDER BY created_at ASC, rowid ASC
+                    LIMIT 1
+                    """,
+                    (AppConstants.JOB_STATUS_QUEUED, resolved_lane),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"""
+                    SELECT {self._JOB_COLUMNS}
+                    FROM jobs
+                    WHERE status = ?
+                    ORDER BY created_at ASC, rowid ASC
+                    LIMIT 1
+                    """,
+                    (AppConstants.JOB_STATUS_QUEUED,),
+                ).fetchone()
             if row is None:
                 return None
 
@@ -1747,20 +1821,24 @@ class JobRepository:
             )
             return int(cursor.rowcount)
 
-    def get_active(self) -> dict[str, Any] | None:
-        """Return the currently running job, if any."""
+    def list_active(self) -> list[dict[str, Any]]:
+        """Return all currently running jobs ordered (`media` lane first, then `io`)."""
         with self._db.connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 f"""
                 SELECT {self._JOB_COLUMNS}
                 FROM jobs
                 WHERE status = ?
-                ORDER BY created_at ASC
-                LIMIT 1
+                ORDER BY CASE WHEN lane = ? THEN 0 ELSE 1 END, created_at ASC, rowid ASC
                 """,
-                (AppConstants.JOB_STATUS_RUNNING,),
-            ).fetchone()
-        return None if row is None else dict(row)
+                (AppConstants.JOB_STATUS_RUNNING, AppConstants.JOB_LANE_MEDIA),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_active(self) -> dict[str, Any] | None:
+        """Return the primary currently running job, if any."""
+        active_rows = self.list_active()
+        return active_rows[0] if active_rows else None
 
     def list_queued(self) -> list[dict[str, Any]]:
         """Return all queued jobs in FIFO execution order."""

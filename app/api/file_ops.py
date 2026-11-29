@@ -33,6 +33,7 @@ from app.services.file_copy_runner import (
     ensure_copy_destination_writable,
     resolve_copy_destination_dir,
 )
+from app.services.file_op_audit import extract_request_actor, record_file_op_history
 from app.services.file_ops_service import FileOpError, FileOpsService
 from app.services.folder_sync import FolderReconcileCache
 from app.services.job_worker import DuplicateJobError, JobWorker
@@ -104,6 +105,28 @@ async def move_files(
                     cache.invalidate_for_filepath(item.filepath)
                 if item.new_filepath:
                     cache.invalidate_for_filepath(item.new_filepath)
+    moved_items = [
+        item
+        for item in result.results
+        if item.ok
+        and item.filepath
+        and item.new_filepath
+        and item.new_filepath != item.filepath
+    ]
+    move_batch_id = (
+        f"{AppConstants.BATCH_ID_PREFIX}{uuid.uuid4().hex[:AppConstants.BATCH_ID_HEX_LEN]}"
+        if len(moved_items) > 1
+        else None
+    )
+    for item in moved_items:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_MOVE,
+            filepath=item.filepath or "",
+            output_filepath=item.new_filepath,
+            destination_folder=payload.destination_folder,
+            batch_id=move_batch_id,
+        )
     return result
 
 
@@ -234,17 +257,7 @@ async def copy_files(
         except FileOpError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    current_user = getattr(request.state, "current_user", None)
-    created_by_user_id = (
-        int(current_user.id)
-        if current_user is not None and not getattr(current_user, "is_anonymous", True)
-        else None
-    )
-    created_by_name = (
-        str(current_user.display_name)
-        if current_user is not None and getattr(current_user, "display_name", "")
-        else AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME
-    )
+    created_by_user_id, created_by_name = extract_request_actor(request)
 
     batch_id = (
         f"{AppConstants.BATCH_ID_PREFIX}{uuid.uuid4().hex[:AppConstants.BATCH_ID_HEX_LEN]}"
@@ -349,6 +362,19 @@ async def delete_files(
         _invalidate_cache_for_paths(
             request, *(item.filepath or "" for item in result.results if item.ok)
         )
+        deleted_items = [item for item in result.results if item.ok and item.filepath]
+        del_batch_id = (
+            f"{AppConstants.BATCH_ID_PREFIX}{uuid.uuid4().hex[:AppConstants.BATCH_ID_HEX_LEN]}"
+            if len(deleted_items) > 1
+            else None
+        )
+        for item in deleted_items:
+            await record_file_op_history(
+                request,
+                operation=AppConstants.JOB_OP_DELETE,
+                filepath=item.filepath or "",
+                batch_id=del_batch_id,
+            )
     return result
 
 
@@ -380,6 +406,14 @@ async def rename_other_file(
         )
         if watcher is not None:
             watcher.schedule_background_probe(result.new_filepath)
+    if result.new_filepath and result.new_filepath != result.old_filepath:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_RENAME,
+            filepath=result.old_filepath,
+            output_filepath=result.new_filepath,
+            new_name=payload.new_name,
+        )
     return result
 
 
@@ -409,6 +443,14 @@ async def move_other_file(
     )
     if cache is not None:
         cache.invalidate_folder(payload.destination_folder, include_parent=True)
+    if result.new_filepath and result.new_filepath != result.old_filepath:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_MOVE,
+            filepath=result.old_filepath,
+            output_filepath=result.new_filepath,
+            destination_folder=payload.destination_folder,
+        )
     return result
 
 
@@ -432,6 +474,11 @@ async def delete_other_file(
     except FileOpError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     _invalidate_cache_for_paths(request, payload.filepath)
+    await record_file_op_history(
+        request,
+        operation=AppConstants.JOB_OP_DELETE,
+        filepath=result.old_filepath,
+    )
     return result
 
 
@@ -443,6 +490,9 @@ async def rename_file(
 ) -> MediaFileListItem:
     """Rename a single media file on disk and update SQLite immediately."""
     file_ops: FileOpsService = request.app.state.file_ops
+    media_repo: MediaFileRepository = request.app.state.media_repo
+    existing = await asyncio.to_thread(media_repo.get_by_id, file_id)
+    old_filepath = str(existing["filepath"]) if existing is not None else ""
     try:
         updated = await asyncio.to_thread(
             file_ops.rename_file,
@@ -457,7 +507,16 @@ async def rename_file(
     except FileOpError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-    _invalidate_cache_for_paths(request, str(updated.get("filepath") or ""))
+    new_filepath = str(updated.get("filepath") or "")
+    _invalidate_cache_for_paths(request, new_filepath)
+    if old_filepath and new_filepath and new_filepath != old_filepath:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_RENAME,
+            filepath=old_filepath,
+            output_filepath=new_filepath,
+            new_name=str(updated.get("filename") or payload.new_name),
+        )
     return _row_to_list_item(updated)
 
 

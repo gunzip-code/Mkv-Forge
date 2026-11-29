@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     completed_at TEXT,
     created_by_user_id INTEGER,
     created_by_name TEXT NOT NULL DEFAULT 'Anonymous',
-    batch_id TEXT
+    batch_id TEXT,
+    lane TEXT NOT NULL DEFAULT 'media'
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_filepath
@@ -188,6 +189,28 @@ class DatabaseManager:
         if "batch_id" not in job_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN batch_id TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id)")
+        if "lane" not in job_cols:
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN lane TEXT NOT NULL DEFAULT 'media'"
+            )
+            conn.execute(
+                """
+                UPDATE jobs
+                SET lane = ?
+                WHERE json_valid(config_json)
+                  AND json_extract(config_json, '$.operation') IN (?, ?, ?, ?)
+                """,
+                (
+                    AppConstants.JOB_LANE_IO,
+                    AppConstants.JOB_OP_COPY,
+                    AppConstants.JOB_OP_DELETE,
+                    AppConstants.JOB_OP_MOVE,
+                    AppConstants.JOB_OP_RENAME,
+                ),
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_status_lane_created ON jobs(status, lane, created_at)"
+        )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

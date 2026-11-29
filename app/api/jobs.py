@@ -37,6 +37,7 @@ from app.services.upload_service import (
     UploadService,
     UploadValidationError,
 )
+from app.utils.job_lanes import normalize_job_lane
 from app.utils.paths import (
     PathSafetyError,
     ensure_save_as_target_available,
@@ -72,6 +73,7 @@ def _row_to_job_item(row: dict[str, Any]) -> JobItemResponse:
             row.get("created_by_name") or AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME
         ),
         batch_id=str(row["batch_id"]) if row.get("batch_id") else None,
+        lane=normalize_job_lane(row.get("lane")),
     )
 
 
@@ -206,17 +208,19 @@ async def create_job(
 
 @router.get("", response_model=JobListResponse)
 async def list_jobs(request: Request) -> JobListResponse:
-    """Return active job, queued jobs, and recent job history."""
+    """Return active jobs (across both lanes), queued jobs, and recent job history."""
     job_repo: JobRepository = request.app.state.job_repo
 
-    active_row = await asyncio.to_thread(job_repo.get_active)
+    active_rows = await asyncio.to_thread(job_repo.list_active)
     queued_rows = await asyncio.to_thread(job_repo.list_queued)
     history_rows = await asyncio.to_thread(
         job_repo.list_history, AppConstants.JOB_HISTORY_LIMIT
     )
 
+    active_items = [_row_to_job_item(row) for row in active_rows]
     return JobListResponse(
-        active=_row_to_job_item(active_row) if active_row is not None else None,
+        active=active_items[0] if active_items else None,
+        active_jobs=active_items,
         queued=[_row_to_job_item(row) for row in queued_rows],
         history=[_row_to_job_item(row) for row in history_rows],
     )

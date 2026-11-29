@@ -18,6 +18,7 @@ from app.models.schemas import (
     FolderTrackFileEntry,
     FolderTreeEntry,
 )
+from app.services.file_op_audit import record_file_op_history
 from app.services.file_ops_service import FileOpError, FileOpsService
 from app.services.folder_service import (
     FolderAlreadyExistsError,
@@ -181,6 +182,16 @@ async def rename_folder(
         include_parent=True,
         include_descendants=True,
     )
+    if result.new_path and result.new_path != result.old_path:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_RENAME,
+            filepath=result.old_path,
+            output_filepath=result.new_path,
+            new_name=payload.new_name,
+            is_folder=True,
+            affected_files=result.affected_files,
+        )
     return result
 
 
@@ -212,6 +223,16 @@ async def move_folder(
         include_parent=True,
         include_descendants=True,
     )
+    if result.new_path and result.new_path != result.old_path:
+        await record_file_op_history(
+            request,
+            operation=AppConstants.JOB_OP_MOVE,
+            filepath=result.old_path,
+            output_filepath=result.new_path,
+            destination_folder=payload.destination_folder,
+            is_folder=True,
+            affected_files=result.affected_files,
+        )
     return result
 
 
@@ -240,5 +261,12 @@ async def delete_folder(
         payload.path,
         include_parent=True,
         include_descendants=True,
+    )
+    await record_file_op_history(
+        request,
+        operation=AppConstants.JOB_OP_DELETE,
+        filepath=result.old_path,
+        is_folder=True,
+        affected_files=result.affected_files,
     )
     return result

@@ -86,7 +86,8 @@ def summarize_job_changes(
     if not isinstance(raw, dict):
         return None, []
 
-    if str(raw.get("operation") or "").strip().lower() == AppConstants.JOB_OP_COPY:
+    op = str(raw.get("operation") or "").strip().lower()
+    if op == AppConstants.JOB_OP_COPY:
         dest_raw = output_filepath or str(raw.get("copy_destination_folder") or "").strip()
         if dest_raw:
             dest_display = (
@@ -100,6 +101,40 @@ def summarize_job_changes(
             else f"Copy → {dest_display}"
         )
         return AppConstants.JOB_OP_COPY, [JobChangeItem(kind="output", label=label)]
+
+    if op == AppConstants.JOB_OP_DELETE:
+        is_folder = bool(raw.get("is_folder"))
+        affected = int(raw.get("affected_files") or 0)
+        if is_folder:
+            suffix = (
+                f" ({affected} {'file' if affected == 1 else 'files'})"
+                if affected > 0
+                else ""
+            )
+            label = f"Deleted folder{suffix}"
+        else:
+            label = "Deleted file"
+        return AppConstants.JOB_OP_DELETE, [JobChangeItem(kind="removed", label=label)]
+
+    if op == AppConstants.JOB_OP_MOVE:
+        is_folder = bool(raw.get("is_folder"))
+        dest_raw = output_filepath or str(raw.get("destination_folder") or "").strip()
+        dest_display = (
+            "/"
+            if not dest_raw or dest_raw.strip() == "/"
+            else f"/{dest_raw.strip().lstrip('/')}"
+        )
+        prefix = "Moved folder" if is_folder else "Moved"
+        return AppConstants.JOB_OP_MOVE, [
+            JobChangeItem(kind="output", label=f"{prefix} → {dest_display}")
+        ]
+
+    if op == AppConstants.JOB_OP_RENAME:
+        is_folder = bool(raw.get("is_folder"))
+        new_name = _basename(output_filepath) or str(raw.get("new_name") or "").strip()
+        prefix = "Renamed folder" if is_folder else "Renamed"
+        label = f"{prefix} → {new_name}" if new_name else prefix
+        return AppConstants.JOB_OP_RENAME, [JobChangeItem(kind="changed", label=label)]
 
     changes: list[JobChangeItem] = []
 

@@ -28,6 +28,7 @@ from app.models.schemas import (
     MediaFileListResponse,
     OtherFileEntry,
 )
+from app.services.file_diagnostics import apply_file_diagnostics
 from app.services.folder_service import parse_visible_extensions_set
 from app.services.folder_sync import FolderReconcileCache, reconcile_folder_snapshot
 from app.services.media_info_extractor import extract_media_file_info
@@ -670,6 +671,7 @@ async def get_file_thumbnail(request: Request, file_id: int) -> Response:
 async def get_file_info(request: Request, file_id: int) -> MediaFileInfoResponse:
     """Return comprehensive MediaInfo-style container, track, and attachment metadata."""
     media_repo: MediaFileRepository = request.app.state.media_repo
+    user_settings_service = getattr(request.app.state, "user_settings_service", None)
     row = await asyncio.to_thread(media_repo.get_by_id, file_id)
     if row is None:
         raise HTTPException(
@@ -677,7 +679,13 @@ async def get_file_info(request: Request, file_id: int) -> MediaFileInfoResponse
             detail=f"Media file {file_id} not found",
         )
     raw_payload = await _enrich_raw_payload_tags(request, row)
-    return extract_media_file_info(row, raw_payload)
+    playback_profile = (
+        await asyncio.to_thread(user_settings_service.get_playback_profile)
+        if user_settings_service is not None
+        else None
+    )
+    info = extract_media_file_info(row, raw_payload)
+    return apply_file_diagnostics(info, playback_profile)
 
 
 @router.post("/{file_id}/rescan", response_model=MediaFileDetailResponse)

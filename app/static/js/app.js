@@ -12,6 +12,7 @@
   const FT = global.MKVForgeFolderTree;
   const TS = global.MKVForgeToastStack;
   const NavHistory = global.MKVForgeNavHistory || null;
+  const JL = global.MKVForgeJobLanes || null;
   const PP = global.MKVForgePlaybackProfile || {
     PRESETS: [],
     CODEC_OPTIONS: [],
@@ -695,6 +696,9 @@
       showCliLogs: false,
       logsAutoScroll: true,
       liveLogs: [],
+      liveJobsById: {},
+      liveLogsByJobId: {},
+      openLogJobIds: {},
       _liveLogJobId: null,
       _pendingLogLines: [],
       _liveLogFlushTimer: null,
@@ -702,6 +706,7 @@
       _loadJobsPendingRefresh: false,
       jobsState: {
         active: null,
+        active_jobs: [],
         queued: [],
         history: [],
       },
@@ -2107,42 +2112,93 @@
         return this.scanProgress.status === C.STATUSES.RUNNING;
       },
 
+      get activeJobsList() {
+        if (JL) {
+          return JL.buildActiveJobsList(
+            this.liveJobsById,
+            this.jobsState,
+            this.liveJob
+          );
+        }
+        return this.liveJob.status === C.STATUSES.RUNNING && this.liveJob.job_id
+          ? [this.liveJob]
+          : this.jobsState.active
+          ? [this.jobsState.active]
+          : [];
+      },
+
+      get activeJobCount() {
+        return this.activeJobsList.length;
+      },
+
       get isJobRunning() {
-        return (
-          this.liveJob.status === C.STATUSES.RUNNING ||
-          Boolean(this.jobsState.active)
-        );
+        return this.activeJobsList.length > 0;
       },
 
       get activeJobId() {
-        if (this.liveJob.status === C.STATUSES.RUNNING && this.liveJob.job_id) {
-          return this.liveJob.job_id;
-        }
-        return this.jobsState.active ? this.jobsState.active.id : null;
+        const primary = this.activeJobsList[0];
+        return primary ? primary.job_id || primary.id || null : null;
       },
 
       get activeJobFilepath() {
-        if (this.liveJob.status === C.STATUSES.RUNNING && this.liveJob.filepath) {
-          return this.liveJob.filepath;
-        }
-        return this.jobsState.active ? this.jobsState.active.filepath : "";
+        const primary = this.activeJobsList[0];
+        return primary ? primary.filepath || "" : "";
       },
 
       get activeJobPercent() {
-        if (this.liveJob.status === C.STATUSES.RUNNING) {
-          return Number(this.liveJob.percent || 0);
-        }
-        return this.jobsState.active ? Number(this.jobsState.active.progress || 0) : 0;
+        const primary = this.activeJobsList[0];
+        return primary ? Number(primary.percent ?? primary.progress ?? 0) : 0;
       },
 
       get activeJobStageLabel() {
-        if (this.liveJob.status === C.STATUSES.RUNNING && this.liveJob.stage_label) {
-          return this.liveJob.stage_label;
-        }
+        const primary = this.activeJobsList[0];
         return (
-          (this.jobsState.active && this.jobsState.active.stage) ||
+          (primary && (primary.stage_label || primary.stage)) ||
           "Processing job"
         );
+      },
+
+      get activeJobsBadgeText() {
+        if (JL) {
+          return JL.formatActiveBadgeText(
+            this.activeJobsList,
+            (this.jobsState.queued || []).length
+          );
+        }
+        return this.isJobRunning
+          ? `${this.activeJobPercent}%`
+          : `${(this.jobsState.queued || []).length}Q`;
+      },
+
+      jobLaneLabel(lane) {
+        return JL ? JL.laneLabel(lane) : lane === "io" ? "File I/O" : "Processing";
+      },
+
+      formatJobMetaLine(job) {
+        return JL ? JL.formatJobMetaLine(job) : "Running…";
+      },
+
+      isJobLogsOpen(jobId) {
+        return Boolean(jobId && this.openLogJobIds[jobId]);
+      },
+
+      getJobLogs(jobId) {
+        if (!jobId) return [];
+        const list = this.liveLogsByJobId[jobId];
+        if (Array.isArray(list)) return list;
+        return jobId === this._liveLogJobId ? this.liveLogs : [];
+      },
+
+      toggleJobLogs(jobId) {
+        if (!jobId) return;
+        const nextOpen = !this.openLogJobIds[jobId];
+        this.openLogJobIds = {
+          ...this.openLogJobIds,
+          [jobId]: nextOpen,
+        };
+        if (jobId === this.activeJobId) {
+          this.showCliLogs = nextOpen;
+        }
       },
 
       shouldShowFileCoverThumb(file) {
@@ -2209,8 +2265,15 @@
         };
       },
 
-      // Per-file active/queued job lookup (used for per-file locks & inline progress)
+      // Per-file active/queued job lookup across all concurrent lanes
       getFileJobStatus(file) {
+        if (JL) {
+          return JL.resolveFileJobStatus(
+            file,
+            this.activeJobsList,
+            this.jobsState.queued
+          );
+        }
         if (!file || !file.filepath) return null;
         const target = file.filepath;
         if (this.isJobRunning && this.activeJobFilepath === target) {
@@ -2493,8 +2556,20 @@
         return (this.isJobRunning || this.isScanRunning) && !this.jobsDrawerOpen;
       },
 
+      get globalPillTitle() {
+        if (this.isJobRunning) {
+          return JL
+            ? JL.formatGlobalPillSummary(this.activeJobsList).title
+            : "Active Job";
+        }
+        return "Library Scan";
+      },
+
       get globalPillText() {
         if (this.isJobRunning) {
+          if (JL) {
+            return JL.formatGlobalPillSummary(this.activeJobsList).text;
+          }
           const speedPart = this.liveJob.speed ? ` (${this.liveJob.speed})` : "";
           return `${this.activeJobStageLabel} — ${this.activeJobPercent}%${speedPart}`;
         }
@@ -2508,7 +2583,11 @@
       },
 
       get globalPillPercent() {
-        if (this.isJobRunning) return this.activeJobPercent;
+        if (this.isJobRunning) {
+          return JL
+            ? JL.formatGlobalPillSummary(this.activeJobsList).percent
+            : this.activeJobPercent;
+        }
         if (this.isScanRunning) return this.scanPercent;
         return 0;
       },
@@ -4213,8 +4292,10 @@
       },
 
       _handleJobEvent(payload) {
+        if (!payload || typeof payload !== "object") return;
         const prev = this._lastJobStatus;
         const incomingJobId = payload.job_id || null;
+        const maxLines = C.EDITOR.MAX_CLIENT_LOG_LINES;
 
         // Fast-path: pure log-line frames only buffer logs without cloning liveJob
         // or triggering reactive re-renders across the Library file grid.
@@ -4224,49 +4305,140 @@
           incomingJobId === this._liveLogJobId
         ) {
           this._enqueueLiveLogLine(payload.log_line);
+          if (JL) {
+            this.liveLogsByJobId = JL.appendJobLogLine(
+              this.liveLogsByJobId,
+              incomingJobId,
+              payload.log_line,
+              maxLines
+            );
+          }
           return;
         }
 
-        // Hydrate rolling ring buffer on reconnect snapshot or clear on new job
-        if (Array.isArray(payload.recent_logs)) {
-          this._resetLiveLogBuffer();
-          this._liveLogJobId = incomingJobId;
-          this.liveLogs = payload.recent_logs.slice(-C.EDITOR.MAX_CLIENT_LOG_LINES);
-          if (this.showCliLogs) {
-            this.$nextTick(() => this.scrollLogsToBottom(false));
-          }
-        } else if (incomingJobId && incomingJobId !== this._liveLogJobId) {
-          this._resetLiveLogBuffer();
-          this._liveLogJobId = incomingJobId;
-          this.liveLogs = [];
-        }
-
-        if (payload.log_line) {
-          this._enqueueLiveLogLine(payload.log_line);
-        }
-
-        this.liveJob = { ...this.liveJob, ...payload };
-        this._lastJobStatus = payload.status || C.STATUSES.IDLE;
-        this._pruneBusySelection();
-
-        if (prev !== C.STATUSES.RUNNING && payload.status === C.STATUSES.RUNNING) {
-          this.loadJobs();
-        }
-
+        // Apply multi-lane active job reducer
         const terminalStatuses = [
           C.STATUSES.COMPLETED,
           C.STATUSES.FAILED,
           C.STATUSES.CANCELLED,
         ];
-        if (
-          prev === C.STATUSES.RUNNING &&
-          terminalStatuses.includes(payload.status)
-        ) {
+        const reduced = JL
+          ? JL.applySseEventToActiveMap(this.liveJobsById, payload)
+          : {
+              nextMap: this.liveJobsById,
+              startedNewJob:
+                prev !== C.STATUSES.RUNNING && payload.status === C.STATUSES.RUNNING,
+              terminalJob: terminalStatuses.includes(payload.status)
+                ? {
+                    job_id: incomingJobId,
+                    filepath: payload.filepath || "",
+                    lane: payload.lane || "media",
+                    status: payload.status,
+                    error_message: payload.error_message || null,
+                    wasTracked: prev === C.STATUSES.RUNNING,
+                  }
+                : null,
+              isSnapshot: Array.isArray(payload.active_jobs),
+            };
+        this.liveJobsById = reduced.nextMap;
+
+        // Hydrate per-job log buffers from reconnect snapshot or append incremental line
+        if (Array.isArray(payload.active_jobs)) {
+          const nextLogsMap = {};
+          for (const snap of payload.active_jobs) {
+            if (snap && snap.job_id && Array.isArray(snap.recent_logs)) {
+              nextLogsMap[snap.job_id] = snap.recent_logs.slice(-maxLines);
+            }
+          }
+          this.liveLogsByJobId = nextLogsMap;
+          this._resetLiveLogBuffer();
+          this._liveLogJobId = incomingJobId;
+          this.liveLogs = Array.isArray(payload.recent_logs)
+            ? payload.recent_logs.slice(-maxLines)
+            : [];
+          if (this.showCliLogs) {
+            this.$nextTick(() => this.scrollLogsToBottom(false));
+          }
+        } else {
+          if (Array.isArray(payload.recent_logs)) {
+            this._resetLiveLogBuffer();
+            this._liveLogJobId = incomingJobId;
+            this.liveLogs = payload.recent_logs.slice(-maxLines);
+            if (incomingJobId) {
+              this.liveLogsByJobId = {
+                ...this.liveLogsByJobId,
+                [incomingJobId]: payload.recent_logs.slice(-maxLines),
+              };
+            }
+            if (this.showCliLogs) {
+              this.$nextTick(() => this.scrollLogsToBottom(false));
+            }
+          } else if (
+            incomingJobId &&
+            payload.status === C.STATUSES.RUNNING &&
+            reduced.startedNewJob
+          ) {
+            this.liveLogsByJobId = {
+              ...this.liveLogsByJobId,
+              [incomingJobId]: [],
+            };
+            if (incomingJobId === this.activeJobId) {
+              this._resetLiveLogBuffer();
+              this._liveLogJobId = incomingJobId;
+              this.liveLogs = [];
+            }
+          }
+        }
+
+        if (payload.log_line && incomingJobId) {
+          if (JL) {
+            this.liveLogsByJobId = JL.appendJobLogLine(
+              this.liveLogsByJobId,
+              incomingJobId,
+              payload.log_line,
+              maxLines
+            );
+          }
+          if (incomingJobId === this._liveLogJobId || !this._liveLogJobId) {
+            this._liveLogJobId = incomingJobId;
+            this._enqueueLiveLogLine(payload.log_line);
+          }
+        }
+
+        // Sync primary legacy `liveJob` to the primary remaining active job (or terminal payload)
+        const remainingActive = this.activeJobsList;
+        if (remainingActive.length > 0) {
+          this.liveJob = { ...this.liveJob, ...remainingActive[0] };
+          this._lastJobStatus = C.STATUSES.RUNNING;
+        } else {
+          this.liveJob = { ...this.liveJob, ...payload };
+          this._lastJobStatus = payload.status || C.STATUSES.IDLE;
+        }
+        this._pruneBusySelection();
+
+        if (reduced.startedNewJob) {
+          this.loadJobs();
+        }
+
+        const isTrackedTerminal = Boolean(
+          reduced.terminalJob &&
+            (reduced.terminalJob.wasTracked || prev === C.STATUSES.RUNNING)
+        );
+        if (isTrackedTerminal && terminalStatuses.includes(payload.status)) {
           this._flushLiveLogs();
+          const remainingRestActive = (this.jobsState.active_jobs || []).filter(
+            (item) => item && item.id !== incomingJobId
+          );
           this.jobsState = {
             ...this.jobsState,
-            active: null,
+            active: remainingRestActive[0] || null,
+            active_jobs: remainingRestActive,
           };
+          if (incomingJobId && this.openLogJobIds[incomingJobId]) {
+            const nextOpen = { ...this.openLogJobIds };
+            delete nextOpen[incomingJobId];
+            this.openLogJobIds = nextOpen;
+          }
           this.loadJobs({ force: true });
           this._scheduleLibraryAndDashboardRefresh();
           if (
@@ -4287,7 +4459,8 @@
             );
           } else if (payload.status === C.STATUSES.FAILED) {
             this.showToast(
-              payload.error_message || `Job failed for ${Fmt.basenameOf(payload.filepath)}.`,
+              payload.error_message ||
+                `Job failed for ${Fmt.basenameOf(payload.filepath)}.`,
               "error"
             );
           } else if (payload.status === C.STATUSES.CANCELLED) {
@@ -5090,7 +5263,24 @@
         let needsTrailingRefresh = false;
         const promise = (async () => {
           try {
-            this.jobsState = await Api.getJobs();
+            const data = await Api.getJobs();
+            const normalizedActiveJobs = Array.isArray(data.active_jobs)
+              ? data.active_jobs
+              : data.active
+              ? [data.active]
+              : [];
+            this.jobsState = {
+              active: data.active || normalizedActiveJobs[0] || null,
+              active_jobs: normalizedActiveJobs,
+              queued: Array.isArray(data.queued) ? data.queued : [],
+              history: Array.isArray(data.history) ? data.history : [],
+            };
+            if (JL) {
+              this.liveJobsById = JL.syncActiveMapFromJobsState(
+                this.liveJobsById,
+                this.jobsState
+              );
+            }
             this._pruneBusySelection();
           } catch (err) {
             if (err && err.status === 401) return;
@@ -6128,6 +6318,7 @@
             this.clearSelection();
             await this.loadLibrary();
             this.loadDashboard();
+            this.loadJobs({ force: true });
             if (res.failed > 0) {
               const firstErr =
                 (res.results.find((r) => !r.ok) || {}).error || "some files failed";
@@ -6197,6 +6388,7 @@
             await Api.moveOtherFile(srcFilepath, chosenPath);
             this.closeFolderPicker();
             await this.loadLibrary();
+            this.loadJobs({ force: true });
             this.showToast(`Moved ${srcName} to ${chosenPath}.`, "success");
           } catch (err) {
             this.folderTree.error = err.message || "Failed to move file.";
@@ -6255,6 +6447,7 @@
             }
             await this.loadLibrary();
             this.loadDashboard();
+            this.loadJobs({ force: true });
             this.showToast(
               `Moved folder to ${res.new_path} (${res.affected_files} indexed files updated).`,
               "success"
@@ -6859,11 +7052,13 @@
             this.renameModal = null;
             this.clearSelection();
             await this.loadLibrary();
+            this.loadJobs({ force: true });
             this.showToast(`Renamed to ${updated.filename}.`, "success");
           } else if (this.renameModal.kind === "other_file") {
             const res = await Api.renameOtherFile(this.renameModal.filepath, newName);
             this.renameModal = null;
             await this.loadLibrary();
+            this.loadJobs({ force: true });
             this.showToast(
               res.promoted_to_media
                 ? `Renamed to ${Fmt.basenameOf(res.new_filepath)} — scanning metadata…`
@@ -6882,6 +7077,7 @@
               this._syncUrlHash(true);
             }
             await this.loadLibrary();
+            this.loadJobs({ force: true });
             this.showToast(`Renamed folder to ${res.new_path}.`, "success");
           }
         } catch (err) {
@@ -6969,6 +7165,7 @@
             this.clearSelection();
             await this.loadLibrary();
             this.loadDashboard();
+            this.loadJobs({ force: true });
             if (res.failed > 0) {
               const firstErr =
                 (res.results.find((r) => !r.ok) || {}).error || "some files failed";
@@ -6987,6 +7184,7 @@
             await Api.deleteOtherFile(this.deleteModal.filepath);
             this.deleteModal = null;
             await this.loadLibrary();
+            this.loadJobs({ force: true });
             this.showToast(`Deleted ${name}.`, "success");
           } else {
             const targetPath = this.deleteModal.path;
@@ -7002,6 +7200,7 @@
             }
             await this.loadLibrary();
             this.loadDashboard();
+            this.loadJobs({ force: true });
             this.showToast(
               `Deleted folder ${targetPath}${res.affected_files > 0 ? ` (${res.affected_files} files removed)` : ""}.`,
               "success"
@@ -7166,15 +7365,11 @@
       },
 
       _resolveJobSummaryForCancel(jobId) {
-        if (
-          this.isJobRunning &&
-          (this.liveJob.job_id === jobId ||
-            (this.jobsState.active && this.jobsState.active.id === jobId))
-        ) {
-          const fp =
-            this.liveJob.filepath ||
-            (this.jobsState.active && this.jobsState.active.filepath) ||
-            "";
+        const activeMatch = this.activeJobsList.find(
+          (item) => item && (item.job_id === jobId || item.id === jobId)
+        );
+        if (activeMatch) {
+          const fp = activeMatch.filepath || "";
           return {
             jobId,
             filepath: fp,

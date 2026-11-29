@@ -44,7 +44,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.6"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p18.18"></script>
@@ -61,7 +61,8 @@
   <script defer src="/static/js/test_media.js?v=0.1.0-p16.3"></script>
   <script defer src="/static/js/batch.js?v=0.1.0-p19.5"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.6"></script>
+  <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -127,7 +128,7 @@
           <span x-cloak x-show="isJobRunning || jobsState.queued.length > 0"
             class="inline-flex items-center gap-1.5 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-[var(--color-accent-fg)]">
             <span class="inline-flex h-1.5 w-1.5 rounded-full bg-current animate-pulse"></span>
-            <span x-text="isJobRunning ? `${activeJobPercent}%` : `${jobsState.queued.length}Q`"></span>
+            <span x-text="activeJobsBadgeText"></span>
           </span>
         </button>
       </nav>
@@ -139,7 +140,7 @@
           <div class="flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
               <span class="h-2 w-2 shrink-0 rounded-full bg-accent animate-pulse"></span>
-              <span x-text="isJobRunning ? 'Active Job' : 'Library Scan'"></span>
+              <span x-text="globalPillTitle"></span>
             </span>
             <span class="font-mono text-xs font-semibold text-ink-primary" x-text="`${globalPillPercent}%`"></span>
           </div>
@@ -300,7 +301,7 @@
               <span x-cloak x-show="isJobRunning || jobsState.queued.length > 0"
                 class="inline-flex items-center gap-1.5 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-[var(--color-accent-fg)]">
                 <span class="inline-flex h-1.5 w-1.5 rounded-full bg-current animate-pulse"></span>
-                <span x-text="isJobRunning ? `${activeJobPercent}%` : `${jobsState.queued.length}Q`"></span>
+                <span x-text="activeJobsBadgeText"></span>
               </span>
             </button>
 
@@ -3089,51 +3090,61 @@
             </div>
           </div>
 
-          <!-- Active Job Panel -->
-          <div x-show="isJobRunning" class="ui-panel border-l-2 border-l-[var(--color-accent)] p-4 space-y-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <p class="min-w-0 truncate font-mono text-xs font-semibold text-ink-primary"
-                  x-text="Fmt.basenameOf(activeJobFilepath)"></p>
-                <p class="mt-0.5 text-xs font-medium text-accent" x-text="activeJobStageLabel"></p>
-              </div>
-              <button type="button" @click="cancelJobById(activeJobId)"
-                :disabled="!activeJobId || isCancellingJob(activeJobId)" class="ui-btn ui-btn-sm ui-btn-danger shrink-0"
-                x-text="isCancellingJob(activeJobId) ? 'Cancelling…' : 'Cancel Job'"></button>
-            </div>
+          <!-- Active Job Panels (Media + File I/O concurrent lanes) -->
+          <div x-show="isJobRunning" class="space-y-3">
+            <template x-for="aj in activeJobsList" :key="`pgact-${aj.job_id}`">
+              <div class="ui-panel border-l-2 border-l-[var(--color-accent)] p-4 space-y-3">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="ui-tag shrink-0 font-mono"
+                        :class="aj.lane === C.JOB_LANES.IO ? 'text-[var(--color-status-info)]' : 'text-accent'"
+                        x-text="aj.lane_label"></span>
+                      <p class="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-ink-primary"
+                        :title="aj.filepath" x-text="Fmt.basenameOf(aj.filepath)"></p>
+                    </div>
+                    <p class="mt-1 text-xs font-medium text-accent" x-text="aj.stage_label"></p>
+                  </div>
+                  <button type="button" @click="cancelJobById(aj.job_id)"
+                    :disabled="!aj.job_id || isCancellingJob(aj.job_id)"
+                    class="ui-btn ui-btn-sm ui-btn-danger shrink-0"
+                    x-text="isCancellingJob(aj.job_id) ? 'Cancelling…' : 'Cancel Job'"></button>
+                </div>
 
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
-              <div class="h-full rounded-full bg-accent transition-all duration-200"
-                :style="`width: ${activeJobPercent}%`"></div>
-            </div>
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                  <div class="h-full rounded-full bg-accent transition-all duration-200"
+                    :style="`width: ${aj.percent}%`"></div>
+                </div>
 
-            <div class="ui-num flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-ink-secondary">
-              <span class="font-semibold text-ink-primary" x-text="`${activeJobPercent}%`"></span>
-              <span
-                x-text="[liveJob.speed, liveJob.eta ? `ETA ${liveJob.eta}` : null].filter(Boolean).join(' • ') || 'Running…'"></span>
-            </div>
+                <div class="ui-num flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-ink-secondary">
+                  <span class="font-semibold text-ink-primary" x-text="`${aj.percent}%`"></span>
+                  <span x-text="formatJobMetaLine(aj)"></span>
+                </div>
 
-            <!-- Collapsible Live CLI Logs -->
-            <div class="border-t border-subtle pt-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <button type="button" @click="toggleCliLogs()"
-                  class="text-xs font-medium text-ink-secondary transition hover:text-ink-primary"
-                  x-text="showCliLogs ? '▾ Hide Live CLI Logs' : '▸ Show Live CLI Logs'"></button>
-                <button type="button" x-show="showCliLogs && !logsAutoScroll" @click="scrollLogsToBottom(true)"
-                  class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
-                  ↓ Jump to latest
-                </button>
+                <!-- Per-Job Collapsible Live Logs -->
+                <div class="border-t border-subtle pt-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <button type="button" @click="toggleJobLogs(aj.job_id)"
+                      class="text-xs font-medium text-ink-secondary transition hover:text-ink-primary"
+                      x-text="isJobLogsOpen(aj.job_id) ? '▾ Hide Live CLI Logs' : '▸ Show Live CLI Logs'"></button>
+                    <button type="button" x-show="isJobLogsOpen(aj.job_id) && !logsAutoScroll"
+                      @click="scrollLogsToBottom(true)"
+                      class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
+                      ↓ Jump to latest
+                    </button>
+                  </div>
+                  <div x-cloak x-show="isJobLogsOpen(aj.job_id)" x-ref="pageLogBox" @scroll="onLogScroll($el)"
+                    class="mt-2 max-h-60 overflow-y-auto rounded-ui-sm border border-subtle bg-inset p-3 font-mono text-xs leading-relaxed text-ink-primary">
+                    <template x-if="getJobLogs(aj.job_id).length === 0">
+                      <p class="text-ink-muted">Waiting for CLI output…</p>
+                    </template>
+                    <template x-for="(line, idx) in getJobLogs(aj.job_id)" :key="`pglog-${aj.job_id}-${idx}`">
+                      <div class="whitespace-pre-wrap break-all" x-text="line"></div>
+                    </template>
+                  </div>
+                </div>
               </div>
-              <div x-cloak x-show="showCliLogs" x-ref="pageLogBox" @scroll="onLogScroll($el)"
-                class="mt-2 max-h-60 overflow-y-auto rounded-ui-sm border border-subtle bg-inset p-3 font-mono text-xs leading-relaxed text-ink-primary">
-                <template x-if="liveLogs.length === 0">
-                  <p class="text-ink-muted">Waiting for CLI output…</p>
-                </template>
-                <template x-for="(line, idx) in liveLogs" :key="`pglog-${idx}`">
-                  <div class="whitespace-pre-wrap break-all" x-text="line"></div>
-                </template>
-              </div>
-            </div>
+            </template>
           </div>
 
           <div x-show="!isJobRunning" class="ui-panel p-5 text-center text-xs text-ink-muted">
@@ -3150,7 +3161,10 @@
               <template x-for="job in jobsState.queued" :key="job.id">
                 <div class="ui-row px-4 py-3 space-y-2">
                   <div class="flex items-center justify-between gap-3">
-                    <div class="flex min-w-0 flex-1 items-center gap-2">
+                    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      <span x-show="job.lane === C.JOB_LANES.IO"
+                        class="ui-tag shrink-0 font-mono text-[var(--color-status-info)]"
+                        x-text="jobLaneLabel(job.lane)"></span>
                       <p class="min-w-0 truncate font-mono text-xs font-medium text-ink-primary" :title="job.filepath"
                         x-text="job.filepath"></p>
                       <span class="ui-tag shrink-0 font-mono">
@@ -6470,51 +6484,61 @@
         </div>
 
         <div class="flex-1 overflow-y-auto p-5 space-y-4 pb-safe-drawer">
-          <!-- Active Job Panel in Drawer -->
-          <div x-show="isJobRunning" class="ui-panel border-l-2 border-l-[var(--color-accent)] p-4 space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <p class="min-w-0 truncate font-mono text-xs font-semibold text-ink-primary"
-                  x-text="Fmt.basenameOf(activeJobFilepath)"></p>
-                <p class="mt-0.5 text-xs font-medium text-accent" x-text="activeJobStageLabel"></p>
-              </div>
-              <button type="button" @click="cancelJobById(activeJobId)"
-                :disabled="!activeJobId || isCancellingJob(activeJobId)" class="ui-btn ui-btn-sm ui-btn-danger shrink-0"
-                x-text="isCancellingJob(activeJobId) ? 'Cancelling…' : 'Cancel Job'"></button>
-            </div>
+          <!-- Active Job Panels in Drawer (Media + File I/O concurrent lanes) -->
+          <div x-show="isJobRunning" class="space-y-3">
+            <template x-for="aj in activeJobsList" :key="`dract-${aj.job_id}`">
+              <div class="ui-panel border-l-2 border-l-[var(--color-accent)] p-4 space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="ui-tag shrink-0 font-mono"
+                        :class="aj.lane === C.JOB_LANES.IO ? 'text-[var(--color-status-info)]' : 'text-accent'"
+                        x-text="aj.lane_label"></span>
+                      <p class="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-ink-primary"
+                        :title="aj.filepath" x-text="Fmt.basenameOf(aj.filepath)"></p>
+                    </div>
+                    <p class="mt-1 text-xs font-medium text-accent" x-text="aj.stage_label"></p>
+                  </div>
+                  <button type="button" @click="cancelJobById(aj.job_id)"
+                    :disabled="!aj.job_id || isCancellingJob(aj.job_id)"
+                    class="ui-btn ui-btn-sm ui-btn-danger shrink-0"
+                    x-text="isCancellingJob(aj.job_id) ? 'Cancelling…' : 'Cancel Job'"></button>
+                </div>
 
-            <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
-              <div class="h-full rounded-full bg-accent transition-all duration-200"
-                :style="`width: ${activeJobPercent}%`"></div>
-            </div>
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                  <div class="h-full rounded-full bg-accent transition-all duration-200"
+                    :style="`width: ${aj.percent}%`"></div>
+                </div>
 
-            <div class="ui-num flex items-center justify-between font-mono text-xs text-ink-secondary">
-              <span class="font-semibold text-ink-primary" x-text="`${activeJobPercent}%`"></span>
-              <span
-                x-text="[liveJob.speed, liveJob.eta ? `ETA ${liveJob.eta}` : null].filter(Boolean).join(' • ') || 'Running…'"></span>
-            </div>
+                <div class="ui-num flex items-center justify-between font-mono text-xs text-ink-secondary">
+                  <span class="font-semibold text-ink-primary" x-text="`${aj.percent}%`"></span>
+                  <span x-text="formatJobMetaLine(aj)"></span>
+                </div>
 
-            <!-- Collapsible Live CLI Logs in Drawer -->
-            <div class="border-t border-subtle pt-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <button type="button" @click="toggleCliLogs()"
-                  class="text-xs font-medium text-ink-secondary transition hover:text-ink-primary"
-                  x-text="showCliLogs ? '▾ Hide Live CLI Logs' : '▸ Show Live CLI Logs'"></button>
-                <button type="button" x-show="showCliLogs && !logsAutoScroll" @click="scrollLogsToBottom(true)"
-                  class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
-                  ↓ Jump to latest
-                </button>
+                <!-- Per-Job Collapsible Live Logs in Drawer -->
+                <div class="border-t border-subtle pt-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <button type="button" @click="toggleJobLogs(aj.job_id)"
+                      class="text-xs font-medium text-ink-secondary transition hover:text-ink-primary"
+                      x-text="isJobLogsOpen(aj.job_id) ? '▾ Hide Live CLI Logs' : '▸ Show Live CLI Logs'"></button>
+                    <button type="button" x-show="isJobLogsOpen(aj.job_id) && !logsAutoScroll"
+                      @click="scrollLogsToBottom(true)"
+                      class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
+                      ↓ Jump to latest
+                    </button>
+                  </div>
+                  <div x-cloak x-show="isJobLogsOpen(aj.job_id)" x-ref="drawerLogBox" @scroll="onLogScroll($el)"
+                    class="mt-2 max-h-64 overflow-y-auto rounded-ui-sm border border-subtle bg-inset p-3 font-mono text-xs leading-relaxed text-ink-primary">
+                    <template x-if="getJobLogs(aj.job_id).length === 0">
+                      <p class="text-ink-muted">Waiting for CLI output…</p>
+                    </template>
+                    <template x-for="(line, idx) in getJobLogs(aj.job_id)" :key="`drlog-${aj.job_id}-${idx}`">
+                      <div class="whitespace-pre-wrap break-all" x-text="line"></div>
+                    </template>
+                  </div>
+                </div>
               </div>
-              <div x-cloak x-show="showCliLogs" x-ref="drawerLogBox" @scroll="onLogScroll($el)"
-                class="mt-2 max-h-64 overflow-y-auto rounded-ui-sm border border-subtle bg-inset p-3 font-mono text-xs leading-relaxed text-ink-primary">
-                <template x-if="liveLogs.length === 0">
-                  <p class="text-ink-muted">Waiting for CLI output…</p>
-                </template>
-                <template x-for="(line, idx) in liveLogs" :key="`drlog-${idx}`">
-                  <div class="whitespace-pre-wrap break-all" x-text="line"></div>
-                </template>
-              </div>
-            </div>
+            </template>
           </div>
 
           <div x-show="!isJobRunning" class="ui-panel p-4 text-center text-xs text-ink-muted">
@@ -6527,8 +6551,13 @@
             <div class="ui-list-group">
               <template x-for="job in jobsState.queued" :key="`dq-${job.id}`">
                 <div class="ui-row flex items-center justify-between gap-2 px-3.5 py-2.5">
-                  <span class="min-w-0 flex-1 truncate font-mono text-xs text-ink-primary"
-                    x-text="Fmt.basenameOf(job.filepath)"></span>
+                  <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span x-show="job.lane === C.JOB_LANES.IO"
+                      class="ui-tag shrink-0 font-mono text-[var(--color-status-info)]"
+                      x-text="jobLaneLabel(job.lane)"></span>
+                    <span class="min-w-0 flex-1 truncate font-mono text-xs text-ink-primary"
+                      x-text="Fmt.basenameOf(job.filepath)"></span>
+                  </div>
                   <button type="button" @click="cancelJobById(job.id)" :disabled="isCancellingJob(job.id)"
                     class="ui-btn ui-btn-sm ui-btn-danger shrink-0 min-h-[26px] px-2">
                     Remove
@@ -6859,7 +6888,40 @@
                     class="ui-tag ui-num cursor-pointer font-mono transition hover:border-default hover:text-accent"
                     title="Edit or add chapters"
                     x-text="`${infoModal.data.container.chapters_count} ${infoModal.data.container.chapters_count === 1 ? 'Chapter' : 'Chapters'}`"></button>
+                  <span x-show="infoModal.data.playback_profile_label && !infoModal.data.needs_fix"
+                    class="ui-status ui-status-ok"
+                    x-text="`Ready · ${infoModal.data.playback_profile_label}`"></span>
                 </div>
+
+                <!-- Section 0: Suggested Fixes & Compatibility Diagnostics -->
+                <section x-show="infoModal.data.diagnostics && infoModal.data.diagnostics.length > 0"
+                  aria-label="Suggested fixes" class="space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--color-status-warn)]">
+                      Suggested Fixes (<span class="ui-num" x-text="(infoModal.data.diagnostics || []).length"></span>)
+                    </h3>
+                    <span x-show="infoModal.data.playback_profile_label"
+                      class="font-mono text-xs text-ink-muted"
+                      x-text="`Profile: ${infoModal.data.playback_profile_label}`"></span>
+                  </div>
+                  <div class="ui-list-group">
+                    <template x-for="(diag, di) in (infoModal.data.diagnostics || [])" :key="`info-diag-${di}`">
+                      <div class="p-3.5 space-y-1.5 text-xs">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="ui-status shrink-0"
+                            :class="diag.severity === 'info' ? 'ui-status-info' : 'ui-status-warn'"
+                            x-text="diag.badge"></span>
+                          <span class="min-w-0 font-semibold text-ink-primary break-words" x-text="diag.title"></span>
+                        </div>
+                        <p class="text-ink-secondary break-words" x-text="diag.detail"></p>
+                        <p class="text-ink-primary break-words">
+                          <span class="font-semibold text-accent">Suggestion:</span>
+                          <span x-text="diag.suggestion"></span>
+                        </p>
+                      </div>
+                    </template>
+                  </div>
+                </section>
 
                 <!-- Section 1: Container & File Properties -->
                 <section class="space-y-2">
@@ -7006,6 +7068,8 @@
                             <span x-show="tr.flag_commentary" class="ui-tag">Commentary</span>
                             <span x-show="tr.flag_hearing_impaired" class="ui-tag">HI</span>
                             <span x-show="!tr.enabled_track" class="ui-status ui-status-err">Disabled</span>
+                            <span x-show="tr.compatible === false" class="ui-status ui-status-warn">Needs Fix</span>
+                            <span x-show="tr.compatible === true" class="ui-status ui-status-ok">Compatible</span>
                           </div>
                         </div>
                         <p x-show="tr.track_name" class="break-words text-ink-secondary"

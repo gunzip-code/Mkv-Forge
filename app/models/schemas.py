@@ -332,9 +332,24 @@ class DetailedTrackInfo(BaseModel):
     channel_layout: str | None = None
     audio_sampling_frequency: int | None = None
     audio_bits_per_sample: int | None = None
+    compatible: bool | None = None
     # Subtitle-specific
     text_subtitles: bool | None = None
     encoding: str | None = None
+
+
+class MediaDiagnosticItem(BaseModel):
+    """Actionable compatibility or cleanup suggestion surfaced in File Info."""
+
+    model_config = ConfigDict(frozen=True)
+
+    severity: Literal["fix", "cleanup", "info"]
+    category: Literal["audio", "metadata", "container"]
+    badge: str
+    title: str
+    detail: str
+    suggestion: str
+    track_id: int | None = None
 
 
 class MediaFileInfoResponse(BaseModel):
@@ -350,6 +365,9 @@ class MediaFileInfoResponse(BaseModel):
     resolution: str | None = None
     video_codec: str | None = None
     video_dynamic_range: str | None = None
+    needs_fix: bool = False
+    playback_profile_label: str | None = None
+    diagnostics: list[MediaDiagnosticItem] = Field(default_factory=list)
     container: ContainerInfoSummary
     video_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
     audio_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
@@ -1077,6 +1095,7 @@ class JobItemResponse(BaseModel):
     completed_at: str | None = None
     created_by_name: str = AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME
     batch_id: str | None = None
+    lane: Literal["media", "io"] = AppConstants.JOB_LANE_MEDIA
 
 
 class JobHistoryDeleteResponse(BaseModel):
@@ -1094,6 +1113,7 @@ class JobListResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     active: JobItemResponse | None = None
+    active_jobs: list[JobItemResponse] = Field(default_factory=list)
     queued: list[JobItemResponse] = Field(default_factory=list)
     history: list[JobItemResponse] = Field(default_factory=list)
 
@@ -1240,6 +1260,23 @@ class FolderOpResponse(BaseModel):
     affected_files: int = 0
 
 
+class ActiveJobSnapshot(BaseModel):
+    """Lightweight per-lane active job state embedded in SSE reconnect snapshots."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    filepath: str
+    lane: Literal["media", "io"] = AppConstants.JOB_LANE_MEDIA
+    stage: str | None = None
+    stage_label: str | None = None
+    percent: int = 0
+    speed: str | None = None
+    eta: str | None = None
+    status: str = AppConstants.JOB_STATUS_RUNNING
+    recent_logs: list[str] = Field(default_factory=list)
+
+
 class JobProgressEvent(BaseModel):
     """Real-time SSE event broadcast on GET /api/jobs/stream."""
 
@@ -1247,6 +1284,7 @@ class JobProgressEvent(BaseModel):
 
     job_id: str | None = None
     filepath: str | None = None
+    lane: Literal["media", "io"] = AppConstants.JOB_LANE_MEDIA
     stage: str | None = None
     stage_label: str | None = None
     percent: int = 0
@@ -1254,6 +1292,7 @@ class JobProgressEvent(BaseModel):
     eta: str | None = None
     log_line: str | None = None
     recent_logs: list[str] | None = None
+    active_jobs: list[ActiveJobSnapshot] | None = None
     status: str = "idle"
     warnings: list[str] = Field(default_factory=list)
     error_message: str | None = None

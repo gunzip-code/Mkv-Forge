@@ -19,6 +19,7 @@ from app.models.schemas import (
     ExternalTrackConfig,
     JobConfig,
     ParsedTrackInfo,
+    TrackEditConfig,
 )
 from app.services.chapter_service import serialize_chapters_to_matroska_xml
 from app.services.ffmpeg_runner import (
@@ -40,6 +41,14 @@ from app.services.processing_policy import (
     wrap_command_with_io_priority,
 )
 from app.services.scanner import LibraryScanner
+from app.services.subtitle_service import (
+    SubtitleConversionError,
+    SubtitleExtractSpec,
+    convert_external_subtitle_to_srt,
+    extract_embedded_subtitles_to_srt,
+    is_convertible_external_subtitle,
+    is_text_subtitle_kind,
+)
 from app.services.upload_service import (
     UploadService,
     extract_upload_ids_from_tracks,
@@ -181,6 +190,7 @@ async def run_mkvmerge_remux(
     config: JobConfig,
     *,
     temp_audio_path: Path | None = None,
+    converted_subtitle_tracks: list[tuple[TrackEditConfig, Path]] | None = None,
     resolved_external_tracks: list[tuple[ExternalTrackConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
     nice_increment: int = 0,
@@ -198,6 +208,7 @@ async def run_mkvmerge_remux(
         output_tmp_path,
         config,
         temp_audio_path=temp_audio_path,
+        converted_subtitle_tracks=converted_subtitle_tracks,
         resolved_external_tracks=resolved_external_tracks,
         chapters_xml_path=chapters_xml_path,
     )
@@ -435,6 +446,7 @@ async def execute_two_stage_pipeline(
     job_upload_ids = extract_upload_ids_from_tracks(config.external_tracks)
     temp_audio_path: Path | None = None
     temp_chapters_path: Path | None = None
+    temp_subtitle_paths: list[Path] = []
     output_tmp_path: Path | None = None
     finalized = False
 
@@ -505,10 +517,41 @@ async def execute_two_stage_pipeline(
         if config.external_tracks:
             if upload_service is None:
                 raise MkvMergeError("UploadService is required to resolve external tracks")
-            resolved_external_tracks = await asyncio.to_thread(
+            raw_external_tracks = await asyncio.to_thread(
                 upload_service.resolve_external_tracks,
                 config.external_tracks,
             )
+            sub_temp_dir = (
+                policy.scratch_dir
+                if policy.scratch_dir is not None
+                else source_path.parent
+            )
+            for ext_idx, (ext_cfg, ext_path) in enumerate(raw_external_tracks):
+                if ext_cfg.convert_to_srt:
+                    if not is_convertible_external_subtitle(ext_path):
+                        raise SubtitleConversionError(
+                            f"External subtitle {ext_path.name!r} is not eligible for .srt conversion."
+                        )
+                    if policy.scratch_dir is not None:
+                        await asyncio.to_thread(
+                            policy.scratch_dir.mkdir, parents=True, exist_ok=True
+                        )
+                    converted_ext_path = (
+                        sub_temp_dir
+                        / f"{source_path.stem}.ext{ext_idx}{AppConstants.SUBTITLE_TEMP_SUFFIX}"
+                    )
+                    temp_subtitle_paths.append(converted_ext_path)
+                    await convert_external_subtitle_to_srt(
+                        ext_path,
+                        converted_ext_path,
+                        nice_increment=policy.nice_increment,
+                        use_ionice_idle=policy.use_ionice_idle,
+                        on_log=on_log,
+                        check_cancelled=check_cancelled,
+                    )
+                    resolved_external_tracks.append((ext_cfg, converted_ext_path))
+                else:
+                    resolved_external_tracks.append((ext_cfg, ext_path))
 
         if config.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS:
             assert config.output_path is not None
@@ -520,6 +563,80 @@ async def execute_two_stage_pipeline(
             )
         else:
             output_tmp_path = build_temp_remux_path(source_path)
+
+        converted_subtitle_tracks: list[tuple[TrackEditConfig, Path]] = []
+        embedded_sub_to_convert = [
+            track
+            for track in config.tracks
+            if track.enabled and track.convert_to_srt
+        ]
+        if embedded_sub_to_convert:
+            if check_cancelled is not None:
+                check_cancelled()
+            sub_temp_dir = (
+                policy.scratch_dir
+                if policy.scratch_dir is not None
+                else source_path.parent
+            )
+            if policy.scratch_dir is not None:
+                await asyncio.to_thread(
+                    policy.scratch_dir.mkdir, parents=True, exist_ok=True
+                )
+            probed_by_id = {t.id: t for t in (source_tracks or [])}
+            fallback_sub_tracks = [t for t in config.tracks if t.type == "subtitles"]
+            fallback_index_by_id = {
+                t.id: idx for idx, t in enumerate(fallback_sub_tracks)
+            }
+            extract_specs: list[SubtitleExtractSpec] = []
+            for track_cfg in embedded_sub_to_convert:
+                probed = probed_by_id.get(track_cfg.id)
+                if probed is not None:
+                    if not is_text_subtitle_kind(probed.subtitle_format_kind):
+                        raise SubtitleConversionError(
+                            f"Track #{track_cfg.id} ({probed.codec}) is a bitmap subtitle "
+                            "and cannot be converted to .srt."
+                        )
+                    sub_stream_idx = (
+                        probed.subtitle_index
+                        if probed.subtitle_index is not None
+                        else fallback_index_by_id.get(track_cfg.id, 0)
+                    )
+                else:
+                    sub_stream_idx = fallback_index_by_id.get(track_cfg.id, 0)
+
+                temp_sub_path = (
+                    sub_temp_dir
+                    / f"{source_path.stem}.track{track_cfg.id}{AppConstants.SUBTITLE_TEMP_SUFFIX}"
+                )
+                temp_subtitle_paths.append(temp_sub_path)
+                converted_subtitle_tracks.append((track_cfg, temp_sub_path))
+                extract_specs.append(
+                    SubtitleExtractSpec(
+                        track_id=track_cfg.id,
+                        subtitle_index=sub_stream_idx,
+                        temp_output_path=temp_sub_path,
+                        label=f"Track #{track_cfg.id}",
+                        codec_id=probed.codec_id if probed is not None else None,
+                    )
+                )
+
+            if on_stage is not None:
+                n_subs = len(extract_specs)
+                on_stage(
+                    AppConstants.JOB_STAGE_SUBTITLE_CONVERT,
+                    f"Converting {n_subs} subtitle track{'s' if n_subs != 1 else ''} to .srt",
+                )
+            await extract_embedded_subtitles_to_srt(
+                source_path,
+                extract_specs,
+                duration_us=duration_us,
+                nice_increment=policy.nice_increment,
+                use_ionice_idle=policy.use_ionice_idle,
+                on_progress=on_progress,
+                on_log=on_log,
+                on_process_started=on_process_started,
+                check_cancelled=check_cancelled,
+            )
 
         if config.audio_conversion.enabled:
             if check_cancelled is not None:
@@ -587,6 +704,7 @@ async def execute_two_stage_pipeline(
                 output_tmp_path,
                 config,
                 temp_audio_path=temp_audio_path,
+                converted_subtitle_tracks=converted_subtitle_tracks,
                 resolved_external_tracks=resolved_external_tracks,
                 chapters_xml_path=temp_chapters_path,
                 nice_increment=policy.nice_increment,
@@ -627,6 +745,8 @@ async def execute_two_stage_pipeline(
     finally:
         if temp_audio_path is not None:
             await asyncio.to_thread(_safe_unlink, temp_audio_path)
+        for temp_sub_path in temp_subtitle_paths:
+            await asyncio.to_thread(_safe_unlink, temp_sub_path)
         if temp_chapters_path is not None:
             await asyncio.to_thread(_safe_unlink, temp_chapters_path)
         if not finalized and output_tmp_path is not None:

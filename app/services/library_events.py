@@ -27,6 +27,9 @@ class LibraryEventBroker:
         self._pending_actions: list[str] = []
         self._pending_paths: list[str] = []
         self._pending_ids: list[int] = []
+        self._pending_metadata_count: int = 0
+        self._pending_metadata_paths: list[str] = []
+        self._pending_metadata_ids: list[int] = []
         self._flush_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -85,11 +88,20 @@ class LibraryEventBroker:
             return
         running_loop = asyncio.get_running_loop()
         self._loop = running_loop
-        self._pending_actions.append(action)
-        if filepath and filepath not in self._pending_paths:
-            self._pending_paths.append(filepath)
-        if file_id is not None and file_id not in self._pending_ids:
-            self._pending_ids.append(int(file_id))
+        if action == AppConstants.LIBRARY_EVENT_ACTION_METADATA:
+            # Keep DB-only metadata updates strictly isolated from disk mutations
+            # so coalescing can never promote a metadata refresh into a "batch" disk warning.
+            self._pending_metadata_count += 1
+            if filepath and filepath not in self._pending_metadata_paths:
+                self._pending_metadata_paths.append(filepath)
+            if file_id is not None and file_id not in self._pending_metadata_ids:
+                self._pending_metadata_ids.append(int(file_id))
+        else:
+            self._pending_actions.append(action)
+            if filepath and filepath not in self._pending_paths:
+                self._pending_paths.append(filepath)
+            if file_id is not None and file_id not in self._pending_ids:
+                self._pending_ids.append(int(file_id))
 
         if self._coalesce_sec <= 0:
             self.flush_now()
@@ -106,36 +118,56 @@ class LibraryEventBroker:
             pass
 
     def flush_now(self) -> LibraryChangedEvent | None:
-        """Immediately emit any buffered library changes as a single SSE event."""
-        if not self._pending_actions:
+        """Immediately emit any buffered library changes as coalesced SSE event(s)."""
+        has_disk = bool(self._pending_actions)
+        has_meta = self._pending_metadata_count > 0
+        if not has_disk and not has_meta:
             return None
 
-        actions = list(self._pending_actions)
-        paths = list(self._pending_paths)
-        ids = list(self._pending_ids)
-        self._pending_actions.clear()
-        self._pending_paths.clear()
-        self._pending_ids.clear()
+        last_event: LibraryChangedEvent | None = None
 
-        unique_actions = set(actions)
-        if len(unique_actions) == 1 and actions[0] in (
-            "added",
-            "updated",
-            "deleted",
-            AppConstants.LIBRARY_EVENT_ACTION_METADATA,
-        ):
-            resolved_action = actions[0]
-        else:
-            resolved_action = "batch"
+        if has_disk:
+            actions = list(self._pending_actions)
+            paths = list(self._pending_paths)
+            ids = list(self._pending_ids)
+            self._pending_actions.clear()
+            self._pending_paths.clear()
+            self._pending_ids.clear()
 
-        event = LibraryChangedEvent(
-            action=resolved_action,
-            count=max(len(paths), len(actions)),
-            filepaths=paths[: AppConstants.WATCH_MAX_EVENT_PATHS],
-            file_ids=ids[: AppConstants.WATCH_MAX_EVENT_PATHS],
-        )
-        self._broadcast(event)
-        return event
+            unique_actions = set(actions)
+            if len(unique_actions) == 1 and actions[0] in ("added", "updated", "deleted"):
+                resolved_action = actions[0]
+            else:
+                resolved_action = "batch"
+
+            disk_event = LibraryChangedEvent(
+                action=resolved_action,
+                count=max(len(paths), len(actions)),
+                filepaths=paths[: AppConstants.WATCH_MAX_EVENT_PATHS],
+                file_ids=ids[: AppConstants.WATCH_MAX_EVENT_PATHS],
+            )
+            self._broadcast(disk_event)
+            last_event = disk_event
+
+        if has_meta:
+            meta_count = self._pending_metadata_count
+            meta_paths = list(self._pending_metadata_paths)
+            meta_ids = list(self._pending_metadata_ids)
+            self._pending_metadata_count = 0
+            self._pending_metadata_paths.clear()
+            self._pending_metadata_ids.clear()
+
+            meta_event = LibraryChangedEvent(
+                action=AppConstants.LIBRARY_EVENT_ACTION_METADATA,  # type: ignore[arg-type]
+                count=max(len(meta_paths), meta_count),
+                filepaths=meta_paths[: AppConstants.WATCH_MAX_EVENT_PATHS],
+                file_ids=meta_ids[: AppConstants.WATCH_MAX_EVENT_PATHS],
+            )
+            self._broadcast(meta_event)
+            if last_event is None:
+                last_event = meta_event
+
+        return last_event
 
     def _broadcast(self, event: LibraryChangedEvent) -> None:
         for queue in list(self._subscribers):
@@ -158,6 +190,9 @@ class LibraryEventBroker:
         self._pending_actions.clear()
         self._pending_paths.clear()
         self._pending_ids.clear()
+        self._pending_metadata_count = 0
+        self._pending_metadata_paths.clear()
+        self._pending_metadata_ids.clear()
 
         for queue in list(self._subscribers):
             if queue.full():

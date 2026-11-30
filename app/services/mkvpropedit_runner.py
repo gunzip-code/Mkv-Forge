@@ -81,6 +81,9 @@ def can_use_instant_header_edit(
     if config.external_tracks:
         return False, "external imported tracks require full remux"
 
+    if any(track.convert_to_srt for track in config.tracks):
+        return False, "subtitle conversion to SRT requires full remux"
+
     container = config.container
     if (
         container.strip_global_tags

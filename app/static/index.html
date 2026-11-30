@@ -44,14 +44,14 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.9"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.9"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.13"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
-  <script defer src="/static/js/editor.js?v=0.1.0-p19.5"></script>
+  <script defer src="/static/js/editor.js?v=0.1.0-p19.13"></script>
   <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
@@ -59,10 +59,10 @@
   <script defer src="/static/js/library_return.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/playback_profile.js?v=0.1.0-p18.23"></script>
   <script defer src="/static/js/test_media.js?v=0.1.0-p16.3"></script>
-  <script defer src="/static/js/batch.js?v=0.1.0-p19.5"></script>
+  <script defer src="/static/js/batch.js?v=0.1.0-p19.13"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.12"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -1543,7 +1543,7 @@
 
               <!-- Empty Folder / Empty Filter Result -->
               <div x-cloak
-                x-show="!libraryLoading && files.length === 0 && (!showSubfolders || (subfolders.length === 0 && otherFiles.length === 0)) && !libraryError"
+                x-show="!libraryLoading && files.length === 0 && otherFiles.length === 0 && (!showSubfolders || subfolders.length === 0) && !libraryError"
                 class="ui-panel p-8 text-center">
                 <p class="text-sm font-medium text-ink-primary"
                   x-text="showSubfolders && !hasActiveFilters ? 'This folder is empty' : 'No files match your current filters.'">
@@ -2013,8 +2013,8 @@
                 </table>
               </div>
 
-              <!-- Other Files (Non-MKV/MP4 files in Folder View — adapts to Grid & List layouts) -->
-              <div x-cloak x-show="showSubfolders && otherFiles.length > 0" class="space-y-2.5 pt-2">
+              <!-- Other Files (Visible non-MKV/MP4 files across Folder View, All Files, & Search) -->
+              <div x-cloak x-show="otherFiles.length > 0" class="space-y-2.5 pt-2">
                 <div class="flex items-center justify-between px-1">
                   <p class="text-xs font-medium text-ink-secondary">
                     Other Files
@@ -2099,8 +2099,13 @@
                         class="flex min-w-0 flex-1 items-center gap-2.5 text-left">
                         <span class="ui-tag shrink-0 font-mono text-xs uppercase"
                           x-text="(of.ext || '').replace(/^\./, '') || 'FILE'"></span>
-                        <span class="min-w-0 truncate font-mono text-xs text-ink-primary" :title="of.name"
-                          x-text="of.name"></span>
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate font-mono text-xs text-ink-primary" :title="of.name"
+                            x-text="of.name"></span>
+                          <span x-show="!showSubfolders && of.folder"
+                            class="block truncate font-mono text-[11px] text-ink-muted"
+                            :title="of.folder" x-text="of.folder"></span>
+                        </span>
                       </button>
                       <div class="flex shrink-0 items-center gap-2.5">
                         <span class="ui-num whitespace-nowrap font-mono text-xs text-ink-secondary"
@@ -2619,6 +2624,9 @@
                                   <span x-show="row.ext.forcedTrack" class="ui-tag">
                                     Forced
                                   </span>
+                                  <span x-show="row.ext.convertToSrt" class="ui-status ui-status-info font-mono">
+                                    → SRT
+                                  </span>
                                 </div>
                                 <div class="flex shrink-0 items-center gap-1.5">
                                   <button type="button" @click="openImportTrackModal(row.ext.kind, row.ext)"
@@ -2706,8 +2714,29 @@
                                 <span x-show="row.track.flag_visual_impaired" class="ui-tag">
                                   AD
                                 </span>
+                                <span x-show="row.track.enabled && row.track.convert_to_srt"
+                                  class="ui-status ui-status-info font-mono">
+                                  → SRT
+                                </span>
                                 <div x-show="row.track.enabled && !row.isDroppedByAudioFix"
                                   class="ml-auto flex flex-wrap items-center gap-1.5">
+                                  <button type="button" x-show="Ed.isStyledTextSubtitleTrack(row.track)"
+                                    @click="row.track.convert_to_srt = !row.track.convert_to_srt"
+                                    :aria-pressed="row.track.convert_to_srt ? 'true' : 'false'"
+                                    :aria-label="`Convert subtitle track ${row.track.id} to clean SRT`"
+                                    title="Convert styled text subtitle (ASS/SSA/VTT/mov_text) to clean .srt for Direct Play"
+                                    class="inline-flex h-7 min-h-[28px] items-center gap-1 rounded-ui-sm border px-2 font-mono text-xs font-medium transition"
+                                    :class="row.track.convert_to_srt ? 'border-accent/40 bg-accent/10 text-accent' : 'border-subtle bg-inset text-ink-secondary hover:border-default hover:text-ink-primary'">
+                                    <span>→ SRT</span>
+                                  </button>
+                                  <button type="button" x-show="Ed.isExportableTextSubtitleTrack(row.track)"
+                                    @click="exportSubtitleTrack(editorFile.id, row.track.id)"
+                                    :disabled="isEditorFileBusy || Boolean(exportingSubtitleFileIds[editorFile.id])"
+                                    :aria-label="`Export subtitle track ${row.track.id} to sidecar SRT`"
+                                    title="Export this text subtitle track as a sidecar .srt file next to the media"
+                                    class="inline-flex h-7 min-h-[28px] items-center gap-1 rounded-ui-sm border border-subtle bg-inset px-2 text-xs font-medium text-ink-secondary transition hover:border-default hover:text-ink-primary disabled:opacity-40 disabled:cursor-not-allowed">
+                                    <span>Export .srt</span>
+                                  </button>
                                   <select x-model="row.track.language"
                                     :aria-label="`Track ${row.track.id} language`"
                                     class="ui-select select-dark h-7 min-h-[28px] w-auto py-0.5 pl-2 font-mono text-xs">
@@ -3770,7 +3799,7 @@
                             <div class="flex items-center justify-between gap-3">
                               <div class="min-w-0">
                                 <p class="text-xs font-medium text-ink-primary">Show Media Files Only</p>
-                                <p class="mt-0.5 text-xs text-ink-muted">Filter Folder View to selected extensions.</p>
+                                <p class="mt-0.5 text-xs text-ink-muted">Filter Library to selected extensions.</p>
                               </div>
                               <button type="button" role="switch"
                                 :aria-checked="userSettings.show_media_files_only ? 'true' : 'false'"
@@ -5732,6 +5761,17 @@
                 <span>Forced display</span>
               </label>
             </div>
+
+            <!-- Opt-in Clean SRT Conversion for Styled External Subtitles (.ass/.ssa/.vtt) -->
+            <label x-show="canConvertImportedSubtitle"
+              class="flex min-h-[38px] cursor-pointer items-start gap-2.5 rounded-ui-sm border border-subtle bg-inset px-3 py-2 text-xs text-ink-primary">
+              <input type="checkbox" x-model="importTrackModal.convertToSrt"
+                class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+              <span class="min-w-0">
+                <span class="block font-medium text-ink-primary">Convert to clean .srt</span>
+                <span class="block text-[11px] text-ink-muted">Normalizes UTF-8 and strips ASS/VTT styling tags to avoid media-server burn-in transcoding</span>
+              </span>
+            </label>
           </div>
 
           <!-- Pinned Footer Actions -->
@@ -6909,6 +6949,21 @@
             <!-- Loaded Metadata View -->
             <template x-if="!infoModal.loading && infoModal.data">
               <div class="space-y-5">
+                <!-- Read-Only Lock Banner (when exporting subtitle or another job is active on this file) -->
+                <div x-show="isInfoModalReadonly"
+                  class="rounded-ui-md border border-accent/40 bg-accent/10 px-3.5 py-2.5 text-xs space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-medium text-ink-primary"
+                      x-text="infoModalActiveJob && infoModalActiveJob.stageLabel ? infoModalActiveJob.stageLabel : 'Exporting subtitle to .srt…'"></span>
+                    <span x-show="infoModalActiveJob && infoModalActiveJob.state === C.STATUSES.RUNNING"
+                      class="ui-num font-mono text-ink-secondary"
+                      x-text="`${infoModalActiveJob ? infoModalActiveJob.percent : 0}%`"></span>
+                  </div>
+                  <p class="text-[11px] text-ink-secondary">
+                    Info view is read-only while this job is active.
+                  </p>
+                </div>
+
                 <!-- Quick Inventory Summary Chips (Monochrome) -->
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="ui-tag font-mono text-ink-primary"
@@ -6923,11 +6978,14 @@
                   <span class="ui-tag ui-num font-mono" x-text="`${infoModal.data.audio_tracks.length} Audio`"></span>
                   <span class="ui-tag ui-num font-mono"
                     x-text="`${infoModal.data.subtitle_tracks.length} ${infoModal.data.subtitle_tracks.length === 1 ? 'Subtitle' : 'Subtitles'}`"></span>
+                  <span x-show="infoModal.data.sidecar_subtitles && infoModal.data.sidecar_subtitles.length > 0"
+                    class="ui-status ui-status-info ui-num font-mono"
+                    x-text="`${infoModal.data.sidecar_subtitles.length} Sidecar ${infoModal.data.sidecar_subtitles.length === 1 ? 'Sub' : 'Subs'}`"></span>
                   <span class="ui-tag ui-num font-mono"
                     x-text="`${infoModal.data.container.attachments_count} ${infoModal.data.container.attachments_count === 1 ? 'Attachment' : 'Attachments'}`"></span>
-                  <button type="button"
-                    @click="const target = infoModal.data; closeFileInfoModal(); openEditor(target, { openChapters: true });"
-                    class="ui-tag ui-num cursor-pointer font-mono transition hover:border-default hover:text-accent"
+                  <button type="button" :disabled="isInfoModalReadonly"
+                    @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openEditor(target, { openChapters: true }); }"
+                    class="ui-tag ui-num cursor-pointer font-mono transition hover:border-default hover:text-accent disabled:opacity-40 disabled:cursor-not-allowed"
                     title="Edit or add chapters"
                     x-text="`${infoModal.data.container.chapters_count} ${infoModal.data.container.chapters_count === 1 ? 'Chapter' : 'Chapters'}`"></button>
                   <span x-show="infoModal.data.verify_status === 'ok'"
@@ -7172,6 +7230,14 @@
                             <span x-show="tr.forced_track" class="ui-status ui-status-warn">Forced</span>
                             <span x-show="tr.flag_hearing_impaired" class="ui-tag">SDH / HI</span>
                             <span x-show="!tr.enabled_track" class="ui-status ui-status-err">Disabled</span>
+                            <button type="button" x-show="Ed.isExportableTextSubtitleTrack(tr)"
+                              @click="exportSubtitleTrack(infoModal.data.id, tr.id)"
+                              :disabled="isInfoModalReadonly"
+                              :aria-label="`Export subtitle track ${tr.id} to sidecar SRT`"
+                              title="Export this text subtitle track as a sidecar .srt file"
+                              class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                              x-text="exportingSubtitleFileIds[infoModal.data.id] ? 'Exporting…' : 'Export .srt'">
+                            </button>
                           </div>
                         </div>
                         <p x-show="tr.track_name" class="break-words text-ink-secondary"
@@ -7183,6 +7249,41 @@
                           <span x-show="tr.encoding" x-text="`Encoding: ${tr.encoding}`"></span>
                           <span x-show="tr.frame_count" x-text="`Entries: ${tr.frame_count?.toLocaleString()}`"></span>
                           <span x-show="tr.sync_delay_ms !== 0" x-text="`Delay: ${tr.sync_delay_ms} ms`"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </section>
+
+                <!-- Section 4b: Sidecar Subtitles on Disk -->
+                <section x-show="infoModal.data.sidecar_subtitles && infoModal.data.sidecar_subtitles.length > 0"
+                  class="space-y-2">
+                  <h3 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                    Sidecar Subtitles on Disk (<span class="ui-num"
+                      x-text="infoModal.data.sidecar_subtitles ? infoModal.data.sidecar_subtitles.length : 0"></span>)
+                  </h3>
+                  <div class="ui-list-group">
+                    <template x-for="sc in (infoModal.data.sidecar_subtitles || [])" :key="`info-sc-${sc.filepath}`">
+                      <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span class="ui-tag shrink-0 font-mono uppercase"
+                            x-text="(sc.ext || '').replace(/^\./, '') || 'SUB'"></span>
+                          <span class="min-w-0 break-all font-mono font-medium text-ink-primary"
+                            x-text="sc.name"></span>
+                          <span x-show="sc.language_hint" class="ui-tag font-mono"
+                            x-text="sc.language_hint"></span>
+                          <span x-show="sc.forced" class="ui-status ui-status-warn">Forced</span>
+                          <span x-show="sc.hearing_impaired" class="ui-tag">SDH / HI</span>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-2">
+                          <span class="ui-num font-mono text-ink-secondary"
+                            x-text="Fmt.formatBytes(sc.size_bytes)"></span>
+                          <button type="button"
+                            @click="downloadOtherFile({ filepath: sc.filepath, name: sc.name })"
+                            :aria-label="`Download sidecar subtitle ${sc.name}`"
+                            class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
+                            Download
+                          </button>
                         </div>
                       </div>
                     </template>
@@ -7247,19 +7348,18 @@
           <div
             class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
             <div x-show="infoModal.data" class="flex flex-wrap items-center gap-2">
-              <button type="button"
-                @click="const target = infoModal.data; closeFileInfoModal(); openEditor(target);"
-                class="ui-btn ui-btn-primary">
+              <button type="button" :disabled="isInfoModalReadonly"
+                @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openEditor(target); }"
+                class="ui-btn ui-btn-primary disabled:opacity-40 disabled:cursor-not-allowed">
                 Open in Editor →
               </button>
-              <button type="button"
-                @click="const target = infoModal.data; closeFileInfoModal(); openEditor(target, { openChapters: true });"
-                class="ui-btn ui-btn-secondary">
+              <button type="button" :disabled="isInfoModalReadonly"
+                @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openEditor(target, { openChapters: true }); }"
+                class="ui-btn ui-btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
                 Chapters
               </button>
-              <button type="button"
-                @click="const target = infoModal.data; closeFileInfoModal(); openVerifyFilesModal([target.id], { title: target.filename });"
-                :disabled="isFileBusy(infoModal.data) || isFileScanning(infoModal.data)"
+              <button type="button" :disabled="isInfoModalReadonly"
+                @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openVerifyFilesModal([target.id], { title: target.filename }); }"
                 class="ui-btn ui-btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
                 Verify
               </button>
@@ -8765,6 +8865,17 @@
                       <option value="none">Strip All Subtitles</option>
                     </select>
                   </div>
+
+                  <label x-show="batchModal.rule.track_filter.keep_subtitle_mode !== 'none'"
+                    class="flex items-start gap-2 pt-0.5 cursor-pointer text-xs text-ink-primary">
+                    <input type="checkbox" x-model="batchModal.rule.track_filter.convert_styled_subs_to_srt"
+                      @change="onBatchRuleChange()"
+                      class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-default bg-inset text-accent focus:ring-accent" />
+                    <span class="min-w-0">
+                      <span class="block font-medium text-ink-primary">Convert styled text subs (ASS/VTT/mov_text) → clean .srt</span>
+                      <span class="block text-[11px] text-ink-muted">Bitmap subs (PGS/VobSub) and existing SRT tracks stay untouched</span>
+                    </span>
+                  </label>
                 </div>
               </div>
 

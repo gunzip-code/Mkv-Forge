@@ -27,9 +27,13 @@ from app.models.schemas import (
     MediaFileListItem,
     MediaFileListResponse,
     OtherFileEntry,
+    SidecarSubtitleInfo,
 )
 from app.services.file_diagnostics import apply_file_diagnostics
-from app.services.folder_service import parse_visible_extensions_set
+from app.services.folder_service import (
+    parse_visible_extensions_set,
+    search_storage_other_files,
+)
 from app.services.folder_sync import FolderReconcileCache, reconcile_folder_snapshot
 from app.services.media_info_extractor import extract_media_file_info
 from app.services.playback_profile import (
@@ -37,6 +41,7 @@ from app.services.playback_profile import (
     evaluate_file_needs_conversion,
 )
 from app.services.probe_parser import parse_mkvmerge_json
+from app.services.subtitle_service import discover_sidecar_subtitles_sync
 from app.services.thumbnail_service import (
     get_or_extract_other_file_thumbnail,
     get_or_extract_thumbnail,
@@ -391,28 +396,30 @@ async def list_files(
     reconcile_ms = 0.0
     pruned_count = 0
     probe_candidate_count = 0
+    storage_dir = request.app.state.settings.storage_dir
+    user_settings_service = getattr(request.app.state, "user_settings_service", None)
+    current_user = getattr(request.state, "current_user", None)
+    effective_uid = (
+        int(current_user.id)
+        if current_user is not None and not getattr(current_user, "is_anonymous", True)
+        else None
+    )
+    show_media_only = AppConstants.DEFAULT_SHOW_MEDIA_FILES_ONLY
+    visible_exts = parse_visible_extensions_set(
+        AppConstants.DEFAULT_VISIBLE_MEDIA_EXTENSIONS
+    )
+    if user_settings_service is not None:
+        eff_settings = await asyncio.to_thread(
+            user_settings_service.get, user_id=effective_uid
+        )
+        show_media_only = bool(eff_settings.show_media_files_only)
+        visible_exts = parse_visible_extensions_set(
+            eff_settings.visible_media_extensions
+        )
+
     has_folder_scope = bool(folder is not None and folder.strip())
     if has_folder_scope:
         assert folder is not None
-        storage_dir = request.app.state.settings.storage_dir
-        user_settings_service = getattr(request.app.state, "user_settings_service", None)
-        current_user = getattr(request.state, "current_user", None)
-        effective_uid = (
-            int(current_user.id)
-            if current_user is not None and not getattr(current_user, "is_anonymous", True)
-            else None
-        )
-        show_media_only = AppConstants.DEFAULT_SHOW_MEDIA_FILES_ONLY
-        visible_exts = AppConstants.SUPPORTED_MEDIA_EXTENSIONS
-        if user_settings_service is not None:
-            eff_settings = await asyncio.to_thread(
-                user_settings_service.get, user_id=effective_uid
-            )
-            show_media_only = bool(eff_settings.show_media_files_only)
-            visible_exts = parse_visible_extensions_set(
-                eff_settings.visible_media_extensions
-            )
-
         t_rec = time.perf_counter()
         folder_cache: FolderReconcileCache | None = getattr(
             request.app.state, "folder_reconcile_cache", None
@@ -449,6 +456,7 @@ async def list_files(
             )
             for child in reconcile.subfolders
         ]
+        q_filter = (q or "").strip().lower()
         other_files = [
             OtherFileEntry(
                 name=entry.name,
@@ -460,6 +468,9 @@ async def list_files(
                 has_thumbnail_candidate=is_other_file_thumbnail_candidate(entry.ext),
             )
             for entry in reconcile.other_files
+            if not q_filter
+            or q_filter in entry.name.lower()
+            or q_filter in entry.rel_filepath.lower()
         ]
         watcher: LibraryWatcher | None = getattr(
             request.app.state, "library_watcher", None
@@ -467,6 +478,46 @@ async def list_files(
         if watcher is not None and reconcile.probe_candidates:
             for rel_path in reconcile.probe_candidates:
                 watcher.schedule_background_probe(rel_path)
+    else:
+        has_media_only_filters = any(
+            (
+                bool(audio_type and audio_type.strip()),
+                bool(audio_codec and audio_codec.strip()),
+                bool(video_codec and video_codec.strip()),
+                bool(resolution and resolution.strip()),
+                bool(dynamic_range and dynamic_range.strip()),
+                bool(audio_channels and audio_channels.strip()),
+                bool(audio_language and audio_language.strip()),
+                bool(no_subtitles),
+                bool(aac51_only or aac51),
+                bool(has_metadata),
+                bool(no_dolby),
+                bool(needs_conversion),
+            )
+        )
+        is_query_search = bool(q and q.strip())
+        if not has_media_only_filters and (
+            is_query_search or page == AppConstants.DEFAULT_PAGE
+        ):
+            raw_other_matches = await asyncio.to_thread(
+                search_storage_other_files,
+                storage_dir,
+                query=q,
+                show_media_files_only=show_media_only,
+                visible_extensions=visible_exts,
+            )
+            other_files = [
+                OtherFileEntry(
+                    name=entry.name,
+                    filepath=entry.rel_filepath,
+                    folder=entry.folder,
+                    size_bytes=entry.size_bytes,
+                    mtime=entry.mtime,
+                    ext=entry.ext,
+                    has_thumbnail_candidate=is_other_file_thumbnail_candidate(entry.ext),
+                )
+                for entry in raw_other_matches
+            ]
 
     user_settings_service = getattr(request.app.state, "user_settings_service", None)
     playback_profile = (
@@ -778,6 +829,18 @@ async def get_file_info(request: Request, file_id: int) -> MediaFileInfoResponse
         else None
     )
     info = extract_media_file_info(row, raw_payload)
+    sidecars: list[SidecarSubtitleInfo] = []
+    try:
+        storage_dir = request.app.state.settings.storage_dir
+        abs_path = safe_resolve_path(str(row["filepath"]), storage_dir)
+        raw_sidecars = await asyncio.to_thread(
+            discover_sidecar_subtitles_sync, abs_path, storage_dir
+        )
+        sidecars = [SidecarSubtitleInfo(**item) for item in raw_sidecars]
+    except Exception:
+        sidecars = []
+    if sidecars:
+        info = info.model_copy(update={"sidecar_subtitles": sidecars})
     return apply_file_diagnostics(info, playback_profile)
 
 

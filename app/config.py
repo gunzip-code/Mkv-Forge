@@ -511,7 +511,9 @@ class AppConstants:
     FLAC_PICTURE_TYPE_FRONT_COVER: int = 3
     FLAC_BLOCK_TYPE_PICTURE: int = 6
     DEFAULT_SHOW_MEDIA_FILES_ONLY: bool = True
-    DEFAULT_VISIBLE_MEDIA_EXTENSIONS: str = ".mkv, .mp4"
+    DEFAULT_VISIBLE_MEDIA_EXTENSIONS: str = ".mkv, .mp4, .srt"
+    OTHER_FILES_RECURSIVE_MAX_RESULTS: int = 200
+    OTHER_FILES_RECURSIVE_MAX_DIRS: int = 2000
     MAX_VISIBLE_EXTENSIONS_LEN: int = 256
     DEFAULT_LIBRARY_VIEW: str = "dir"
     DEFAULT_FOLDER_LAYOUT: str = "list"
@@ -788,15 +790,156 @@ class AppConstants:
     JOB_LANE_IO: str = "io"
     JOB_LANES: tuple[str, ...] = ("media", "io")
     ALLOWED_JOB_LANES: frozenset[str] = frozenset({"media", "io"})
-    JOB_IO_OPERATIONS: frozenset[str] = frozenset({"copy", "delete", "move", "rename"})
+    JOB_IO_OPERATIONS: frozenset[str] = frozenset(
+        {"copy", "delete", "move", "rename", "export_subtitles"}
+    )
     JOB_SSE_MAX_RETAINED_LOG_JOBS: int = 8
     JOB_OP_REMUX: str = "remux"
     JOB_OP_COPY: str = "copy"
     JOB_OP_VERIFY: str = "verify"
+    JOB_OP_EXPORT_SUBTITLES: str = "export_subtitles"
     JOB_OP_DELETE: str = "delete"
     JOB_OP_MOVE: str = "move"
     JOB_OP_RENAME: str = "rename"
     JOB_STAGE_VERIFYING: str = "verifying"
+    JOB_STAGE_SUBTITLE_CONVERT: str = "converting_subtitles"
+    JOB_STAGE_SUBTITLE_EXPORT: str = "exporting_subtitles"
+
+    # Subtitle conversion & sidecar .srt export constants
+    SUBTITLE_FORMAT_SRT: str = "srt"
+    SUBTITLE_FORMAT_STYLED_TEXT: str = "styled_text"
+    SUBTITLE_FORMAT_BITMAP: str = "bitmap"
+    SUBTITLE_FORMAT_UNKNOWN: str = "unknown"
+    SUBTITLE_EXT_SRT: str = ".srt"
+    SUBTITLE_TEMP_SUFFIX: str = ".mkvforge.sub.srt"
+    SUBTITLE_TEMP_UTF8_INPUT_SUFFIX: str = ".mkvforge.utf8"
+    SUBTITLE_TEXT_CODEC_IDS: frozenset[str] = frozenset(
+        {
+            "s_text/utf8",
+            "s_text/ass",
+            "s_text/ssa",
+            "s_text/webvtt",
+            "s_text/usf",
+            "tx3g",
+            "mov_text",
+            "webvtt",
+            "subrip",
+            "srt",
+            "ass",
+            "ssa",
+        }
+    )
+    SUBTITLE_SRT_CODEC_IDS: frozenset[str] = frozenset(
+        {"s_text/utf8", "subrip", "srt"}
+    )
+    SUBTITLE_CONVERTIBLE_TO_SRT_CODEC_IDS: frozenset[str] = frozenset(
+        {
+            "s_text/ass",
+            "s_text/ssa",
+            "s_text/webvtt",
+            "s_text/usf",
+            "tx3g",
+            "mov_text",
+            "webvtt",
+            "ass",
+            "ssa",
+        }
+    )
+    SUBTITLE_BITMAP_CODEC_IDS: frozenset[str] = frozenset(
+        {
+            "s_hdmv/pgs",
+            "s_vobsub",
+            "s_hdmv/textst",
+            "s_dvbsub",
+            "hdmv_pgs_subtitle",
+            "dvd_subtitle",
+            "dvb_subtitle",
+        }
+    )
+    SUBTITLE_CONVERTIBLE_EXTERNAL_EXTENSIONS: frozenset[str] = frozenset(
+        {".ass", ".ssa", ".vtt"}
+    )
+    SUBTITLE_MKVEXTRACT_EXT_BY_CODEC_ID: Mapping[str, str] = {
+        "s_text/utf8": ".srt",
+        "s_text/ass": ".ass",
+        "s_text/ssa": ".ssa",
+        "s_text/webvtt": ".vtt",
+    }
+    SUBTITLE_TEMP_RAW_EXTRACT_SUFFIX: str = ".mkvforge.rawsub"
+    SUBTITLE_CONVERT_TIMEOUT_SEC: float = 60.0
+    SUBTITLE_EXPORT_TIMEOUT_SEC: float = 1800.0
+    SUBTITLE_MAX_EXPORT_TRACKS: int = 32
+    SUBTITLE_MAX_COLLISIONS: int = 100
+    SUBTITLE_MAX_EXTERNAL_READ_BYTES: int = 32 * 1024 * 1024
+    SUBTITLE_FALLBACK_ENCODINGS: tuple[str, ...] = (
+        "utf-8-sig",
+        "utf-16",
+        "cp1252",
+        "latin-1",
+    )
+    SUBTITLE_ISO639_2_TO_1_MAP: Mapping[str, str] = {
+        "ara": "ar",
+        "ben": "bn",
+        "bul": "bg",
+        "cat": "ca",
+        "ces": "cs",
+        "cze": "cs",
+        "chi": "zh",
+        "zho": "zh",
+        "dan": "da",
+        "deu": "de",
+        "ger": "de",
+        "ell": "el",
+        "gre": "el",
+        "eng": "en",
+        "est": "et",
+        "fas": "fa",
+        "per": "fa",
+        "fin": "fi",
+        "fra": "fr",
+        "fre": "fr",
+        "guj": "gu",
+        "heb": "he",
+        "hin": "hi",
+        "hrv": "hr",
+        "hun": "hu",
+        "ind": "id",
+        "isl": "is",
+        "ice": "is",
+        "ita": "it",
+        "jpn": "ja",
+        "kan": "kn",
+        "kor": "ko",
+        "lav": "lv",
+        "lit": "lt",
+        "mal": "ml",
+        "mar": "mr",
+        "msa": "ms",
+        "may": "ms",
+        "nld": "nl",
+        "dut": "nl",
+        "nob": "nb",
+        "nor": "no",
+        "pan": "pa",
+        "pol": "pl",
+        "por": "pt",
+        "ron": "ro",
+        "rum": "ro",
+        "rus": "ru",
+        "slk": "sk",
+        "slo": "sk",
+        "slv": "sl",
+        "spa": "es",
+        "srp": "sr",
+        "swe": "sv",
+        "tam": "ta",
+        "tel": "te",
+        "tha": "th",
+        "tur": "tr",
+        "ukr": "uk",
+        "urd": "ur",
+        "vie": "vi",
+    }
 
     # File integrity verification modes, statuses, and bounds
     VERIFY_MODE_QUICK: str = "quick"

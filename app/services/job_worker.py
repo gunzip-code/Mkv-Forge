@@ -28,6 +28,7 @@ from app.services.processing_policy import (
 )
 from app.services.scanner import LibraryScanner
 from app.services.sse_broker import JobSSEBroker
+from app.services.subtitle_service import execute_subtitle_export
 from app.services.upload_service import (
     UploadService,
     extract_upload_ids_from_tracks,
@@ -708,6 +709,29 @@ class JobWorker:
                     on_log=_on_log,
                     is_cancelled=lambda: cancel_event.is_set()
                     or self._stop_event.is_set(),
+                )
+            elif config.operation == AppConstants.JOB_OP_EXPORT_SUBTITLES:
+                processing_policy = await asyncio.to_thread(
+                    self._resolve_processing_policy
+                )
+                result = await execute_subtitle_export(
+                    source_path,
+                    rel_filepath=rel_filepath,
+                    track_ids=config.export_subtitle_track_ids,
+                    storage_root=self._settings.storage_dir,
+                    media_repo=self._media_repo,
+                    job_repo=self._job_repo,
+                    job_id=job_id,
+                    folder_cache=self._folder_cache,
+                    library_broker=self._library_broker,
+                    duration_us=duration_us,
+                    nice_increment=processing_policy.nice_increment,
+                    use_ionice_idle=processing_policy.use_ionice_idle,
+                    on_stage=_on_stage,
+                    on_progress=_on_progress,
+                    on_log=_on_log,
+                    on_process_started=_on_process_started,
+                    check_cancelled=_check_cancelled,
                 )
             elif config.operation == AppConstants.JOB_OP_VERIFY:
                 processing_policy = await asyncio.to_thread(

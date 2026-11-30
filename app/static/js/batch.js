@@ -153,6 +153,7 @@
         keep_audio_languages: [],
         keep_subtitle_mode: BATCH.KEEP_TRACKS_ALL,
         keep_subtitle_languages: [],
+        convert_styled_subs_to_srt: false,
       },
       rename: {
         enabled: false,
@@ -233,6 +234,7 @@
         keep_subtitle_languages: Array.isArray(tf.keep_subtitle_languages)
           ? [...tf.keep_subtitle_languages]
           : [],
+        convert_styled_subs_to_srt: Boolean(tf.convert_styled_subs_to_srt),
       },
       rename: {
         enabled: Boolean(rn.enabled),
@@ -572,6 +574,13 @@
     if (rule.container && rule.container.strip_attachments) count += 1;
     if (rule.track_filter && rule.track_filter.retag_und_audio_to_preferred) count += 1;
     if (rule.track_filter && rule.track_filter.keep_subtitle_mode !== BATCH.KEEP_TRACKS_ALL) count += 1;
+    if (
+      rule.track_filter &&
+      rule.track_filter.keep_subtitle_mode !== BATCH.KEEP_TRACKS_NONE &&
+      rule.track_filter.convert_styled_subs_to_srt
+    ) {
+      count += 1;
+    }
     return count > 0 ? `${count} active` : "Default";
   }
 

@@ -42,32 +42,38 @@ def _resolve_dropped_source_track_id(
 
 
 def _build_track_order_spec(
-    kept_source_tracks: list[TrackEditConfig],
+    ordered_tracks: list[TrackEditConfig],
     *,
     source_file_index: int,
     has_new_audio: bool,
+    converted_sub_file_indices: dict[int, int] | None = None,
     external_order_entries: list[tuple[int, int | None]] | None = None,
 ) -> str:
-    """Build `--track-order` `<file_id>:<track_id>` pairs for kept & imported tracks.
+    """Build `--track-order` `<file_id>:<track_id>` pairs for kept, converted, & imported tracks.
 
     When Stage 1 produced a new Dolby audio track (file index `0`, track `0`),
     it is inserted at Audio Index 0 (immediately before the first kept source
     audio track, or immediately after the last kept video track if no source
-    audio tracks remain). External tracks are placed at their user-specified
-    `order_index` (ascending) or appended at the end if unspecified.
+    audio tracks remain). Converted embedded subtitle tracks stay in the exact
+    slot of the source subtitle track they replace. External tracks are placed
+    at their user-specified `order_index` (ascending) or appended at the end.
     """
     order_pairs: list[str] = []
     inserted_new_audio = False
+    conv_sub_map = converted_sub_file_indices or {}
 
-    for track in kept_source_tracks:
+    for track in ordered_tracks:
         if has_new_audio and not inserted_new_audio and track.type == "audio":
             order_pairs.append("0:0")
             inserted_new_audio = True
-        order_pairs.append(f"{source_file_index}:{track.id}")
+        if track.id in conv_sub_map:
+            order_pairs.append(f"{conv_sub_map[track.id]}:0")
+        else:
+            order_pairs.append(f"{source_file_index}:{track.id}")
 
     if has_new_audio and not inserted_new_audio:
         last_video_idx = -1
-        for idx, track in enumerate(kept_source_tracks):
+        for idx, track in enumerate(ordered_tracks):
             if track.type == "video":
                 last_video_idx = idx
         order_pairs.insert(last_video_idx + 1, "0:0")
@@ -97,6 +103,7 @@ def build_mkvmerge_command(
     config: JobConfig,
     *,
     temp_audio_path: Path | None = None,
+    converted_subtitle_tracks: list[tuple[TrackEditConfig, Path]] | None = None,
     resolved_external_tracks: list[tuple[ExternalTrackConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
 ) -> list[str]:
@@ -112,16 +119,26 @@ def build_mkvmerge_command(
        source, and imported tracks.
     4. Empty track types emit `--no-video` / `--no-audio` / `--no-subtitles`
        instead of invalid empty `--*-tracks ""` arguments.
-    5. Each external input strips global/track tags, attachments, chapters, and
-       unrelated track types before its path.
+    5. Each external/converted input strips global/track tags, attachments,
+       chapters, and unrelated track types before its path.
     """
     audio_cfg = config.audio_conversion
     has_new_audio = temp_audio_path is not None
+    converted_sub_list = list(converted_subtitle_tracks or [])
     external_list = list(resolved_external_tracks or [])
 
     if audio_cfg.enabled and temp_audio_path is None:
         raise ValueError(
             "temp_audio_path is required when audio_conversion.enabled is True"
+        )
+
+    requested_sub_conv_ids = {
+        track.id for track in config.tracks if track.enabled and track.convert_to_srt
+    }
+    provided_sub_conv_ids = {cfg.id for cfg, _path in converted_sub_list}
+    if requested_sub_conv_ids != provided_sub_conv_ids:
+        raise ValueError(
+            "converted_subtitle_tracks must match all enabled tracks with convert_to_srt=True"
         )
 
     if config.external_tracks and not external_list:
@@ -139,13 +156,23 @@ def build_mkvmerge_command(
         )
 
     dropped_audio_id = _resolve_dropped_source_track_id(audio_cfg, config.tracks)
-    kept_source_tracks = [
+    ordered_enabled_tracks = [
         track
         for track in config.tracks
         if track.enabled and track.id != dropped_audio_id
     ]
+    kept_source_tracks = [
+        track
+        for track in ordered_enabled_tracks
+        if track.id not in provided_sub_conv_ids
+    ]
 
-    if not has_new_audio and not kept_source_tracks and not external_list:
+    if (
+        not has_new_audio
+        and not kept_source_tracks
+        and not converted_sub_list
+        and not external_list
+    ):
         raise ValueError("Cannot build mkvmerge command with zero kept tracks")
 
     argv: list[str] = [
@@ -254,10 +281,19 @@ def build_mkvmerge_command(
     else:
         argv.append("--no-subtitles")
 
+    default_conv_sub_id: int | None = None
+    if default_ext_sub_id is None:
+        for sub_cfg, _sub_path in converted_sub_list:
+            if sub_cfg.default_track:
+                default_conv_sub_id = sub_cfg.id
+                break
+
     demote_source_audio_default = converted_owns_audio_default or (
         default_ext_audio_id is not None
     )
-    demote_source_sub_default = default_ext_sub_id is not None
+    demote_source_sub_default = (default_ext_sub_id is not None) or (
+        default_conv_sub_id is not None
+    )
 
     for track in kept_source_tracks:
         if track.track_name is not None:
@@ -304,10 +340,60 @@ def build_mkvmerge_command(
     argv.append(str(source_path))
 
     # ------------------------------------------------------------------
-    # External Imported Track Inputs (File indices source_file_index + 1 ...)
+    # Converted Embedded Subtitle Inputs (File indices source_file_index + 1 ...)
+    # ------------------------------------------------------------------
+    converted_sub_file_indices: dict[int, int] = {}
+    next_file_index = source_file_index + 1
+
+    for sub_cfg, sub_srt_path in converted_sub_list:
+        argv.extend(
+            [
+                "--no-global-tags",
+                "--no-track-tags",
+                "--no-attachments",
+                "--no-chapters",
+                "--no-video",
+                "--no-audio",
+            ]
+        )
+        if sub_cfg.track_name is not None:
+            argv.extend(["--track-name", f"0:{sub_cfg.track_name}"])
+        if sub_cfg.language is not None and sub_cfg.language.strip():
+            argv.extend(["--language", f"0:{sub_cfg.language.strip()}"])
+        sub_default = (
+            default_ext_sub_id is None and sub_cfg.id == default_conv_sub_id
+        )
+        argv.extend(["--default-track-flag", f"0:{_bool_flag(sub_default)}"])
+        argv.extend(["--forced-display-flag", f"0:{_bool_flag(sub_cfg.forced_track)}"])
+        if sub_cfg.flag_original is not None:
+            argv.extend(["--original-flag", f"0:{_bool_flag(sub_cfg.flag_original)}"])
+        if sub_cfg.flag_commentary is not None:
+            argv.extend(
+                ["--commentary-flag", f"0:{_bool_flag(sub_cfg.flag_commentary)}"]
+            )
+        if sub_cfg.flag_hearing_impaired is not None:
+            argv.extend(
+                [
+                    "--hearing-impaired-flag",
+                    f"0:{_bool_flag(sub_cfg.flag_hearing_impaired)}",
+                ]
+            )
+        if sub_cfg.flag_visual_impaired is not None:
+            argv.extend(
+                [
+                    "--visual-impaired-flag",
+                    f"0:{_bool_flag(sub_cfg.flag_visual_impaired)}",
+                ]
+            )
+
+        argv.append(str(sub_srt_path))
+        converted_sub_file_indices[sub_cfg.id] = next_file_index
+        next_file_index += 1
+
+    # ------------------------------------------------------------------
+    # External Imported Track Inputs (File indices after converted subtitles)
     # ------------------------------------------------------------------
     external_order_entries: list[tuple[int, int | None]] = []
-    next_file_index = source_file_index + 1
 
     for ext_cfg, ext_path in external_list:
         argv.extend(
@@ -340,11 +426,12 @@ def build_mkvmerge_command(
         external_order_entries.append((next_file_index, ext_cfg.order_index))
         next_file_index += 1
 
-    # Global --track-order referencing kept & imported tracks only
+    # Global --track-order referencing kept, converted & imported tracks only
     track_order = _build_track_order_spec(
-        kept_source_tracks,
+        ordered_enabled_tracks,
         source_file_index=source_file_index,
         has_new_audio=has_new_audio,
+        converted_sub_file_indices=converted_sub_file_indices,
         external_order_entries=external_order_entries,
     )
     argv.extend(["--track-order", track_order])

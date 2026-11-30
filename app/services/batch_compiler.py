@@ -972,6 +972,7 @@ def compile_batch_rule_for_file(
         enabled = True
         effective_default = bool(t.default_track)
 
+        convert_sub_to_srt = False
         if t.type == "video":
             enabled = t.id in surviving_video_ids
         elif t.type == "audio":
@@ -986,6 +987,12 @@ def compile_batch_rule_for_file(
                 effective_default = True
         elif t.type == "subtitles":
             enabled = effective_sub_enabled.get(t.id, True)
+            if (
+                enabled
+                and bool(rule.track_filter.convert_styled_subs_to_srt)
+                and t.subtitle_format_kind == AppConstants.SUBTITLE_FORMAT_STYLED_TEXT
+            ):
+                convert_sub_to_srt = True
 
         orig_name = t.track_name or ""
         if effective_smart_fill and enabled:
@@ -1000,6 +1007,7 @@ def compile_batch_rule_for_file(
         effective_new_name_str = new_name or ""
         if (
             not enabled
+            or convert_sub_to_srt
             or effective_new_name_str != orig_name
             or new_lang != orig_lang
             or effective_default != bool(t.default_track)
@@ -1023,6 +1031,7 @@ def compile_batch_rule_for_file(
                 language=new_lang,
                 default_track=effective_default,
                 forced_track=bool(t.forced_track),
+                convert_to_srt=convert_sub_to_srt,
             )
         )
 
@@ -1295,6 +1304,11 @@ def compile_batch_rule_for_file(
         lang_lbl = t.language or AppConstants.DEFAULT_LANGUAGE
         sub_codec = _short_subtitle_codec_label(t.codec)
         forced_suffix = " · Forced" if t.forced_track else ""
+        will_convert_srt = (
+            is_kept
+            and bool(rule.track_filter.convert_styled_subs_to_srt)
+            and t.subtitle_format_kind == AppConstants.SUBTITLE_FORMAT_STYLED_TEXT
+        )
         is_last_sub_track = is_kept and total_kept_tracks <= 1
         chips.append(
             BatchFileChip(
@@ -1302,6 +1316,8 @@ def compile_batch_rule_for_file(
                 category=AppConstants.BATCH_CHIP_CAT_SUBTITLE,  # type: ignore[arg-type]
                 label=f"#{t.id} {sub_codec} · {lang_lbl}{forced_suffix}",
                 detail=t.track_name or f"Subtitle Track #{t.id} ({t.codec}, {lang_lbl})",
+                diff_from=sub_codec if will_convert_srt else None,
+                diff_to="SRT" if will_convert_srt else None,
                 selected=is_kept,
                 default_selected=def_kept,
                 overridden=(t.id in track_overrides and is_kept != def_kept),

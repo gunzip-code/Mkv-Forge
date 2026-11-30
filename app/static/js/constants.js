@@ -126,7 +126,7 @@ window.MKVForgeConstants = Object.freeze({
     show_video_details: true,
     show_grid_thumbnails: true,
     show_media_files_only: true,
-    visible_media_extensions: ".mkv, .mp4",
+    visible_media_extensions: ".mkv, .mp4, .srt",
     default_library_view: "dir",
     default_folder_layout: "list",
     page_limit: 50,
@@ -1316,5 +1316,17 @@ window.MKVForgeConstants = Object.freeze({
         hint: "Full video & audio frame decode to catch bit-rot & corrupt macroblocks (CPU-intensive).",
       }),
     ]),
+  }),
+
+  SUBTITLES: Object.freeze({
+    FORMATS: Object.freeze({
+      SRT: "srt",
+      STYLED_TEXT: "styled_text",
+      BITMAP: "bitmap",
+      UNKNOWN: "unknown",
+    }),
+    CONVERTIBLE_EXTERNAL_EXTENSIONS: Object.freeze([".ass", ".ssa", ".vtt"]),
+    STAGE_CONVERT: "converting_subtitles",
+    STAGE_EXPORT: "exporting_subtitles",
   }),
 });

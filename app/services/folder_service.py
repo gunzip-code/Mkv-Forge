@@ -337,6 +337,100 @@ def scan_storage_folder_snapshot(
     )
 
 
+def search_storage_other_files(
+    storage_root: Path,
+    *,
+    query: str | None = None,
+    show_media_files_only: bool = True,
+    visible_extensions: frozenset[str] = AppConstants.SUPPORTED_MEDIA_EXTENSIONS,
+    max_results: int = AppConstants.OTHER_FILES_RECURSIVE_MAX_RESULTS,
+    max_dirs: int = AppConstants.OTHER_FILES_RECURSIVE_MAX_DIRS,
+) -> list[DirectoryOtherFile]:
+    """Recursively list/search visible non-media files across `storage_root` with strict bounds.
+
+    Used by All Files view and global Search so `.srt` sidecars and other enabled
+    non-media files remain discoverable outside Folder View without bloating SQLite.
+    """
+    include_other_files = (not show_media_files_only) or bool(
+        visible_extensions - AppConstants.SUPPORTED_MEDIA_EXTENSIONS
+    )
+    if not include_other_files or max_results <= 0:
+        return []
+
+    resolved_root = storage_root.resolve(strict=False)
+    if not resolved_root.is_dir():
+        return []
+
+    query_lower = (query or "").strip().lower()
+    results: list[DirectoryOtherFile] = []
+    pending_dirs: list[tuple[Path, str]] = [(resolved_root, "/")]
+    visited_real_dirs: set[Path] = {resolved_root}
+    visited_dirs = 0
+
+    while pending_dirs and visited_dirs < max_dirs and len(results) < max_results:
+        current_dir, current_display = pending_dirs.pop(0)
+        visited_dirs += 1
+        try:
+            with os.scandir(current_dir) as entries:
+                subdirs: list[tuple[Path, str]] = []
+                for entry in entries:
+                    if _is_visible_safe_subdir(entry, resolved_root):
+                        try:
+                            resolved_sub = Path(entry.path).resolve(strict=False)
+                        except OSError:
+                            continue
+                        if resolved_sub in visited_real_dirs:
+                            continue
+                        visited_real_dirs.add(resolved_sub)
+                        child_display = (
+                            f"/{entry.name}"
+                            if current_display == "/"
+                            else f"{current_display}/{entry.name}"
+                        )
+                        subdirs.append((Path(entry.path), child_display))
+                        continue
+
+                    other_match = _is_visible_safe_other_file(
+                        entry,
+                        resolved_root,
+                        show_media_files_only=show_media_files_only,
+                        allowed_extensions=visible_extensions,
+                    )
+                    if other_match is None:
+                        continue
+                    resolved_other, st_other, ext_other = other_match
+                    try:
+                        rel_other = to_relative_storage_path(
+                            resolved_other, resolved_root
+                        )
+                    except PathSafetyError:
+                        continue
+                    if query_lower and (
+                        query_lower not in entry.name.lower()
+                        and query_lower not in rel_other.lower()
+                    ):
+                        continue
+                    results.append(
+                        DirectoryOtherFile(
+                            name=entry.name,
+                            rel_filepath=rel_other,
+                            folder=current_display,
+                            size_bytes=int(st_other.st_size),
+                            mtime=float(st_other.st_mtime),
+                            ext=ext_other,
+                        )
+                    )
+                    if len(results) >= max_results:
+                        break
+                subdirs.sort(key=lambda item: item[1].lower())
+                pending_dirs.extend(subdirs)
+        except OSError:
+            continue
+
+    results.sort(key=lambda item: item.rel_filepath.lower())
+    return results
+
+
 def list_storage_subfolders(
     raw_path: str | None,
     storage_root: Path,

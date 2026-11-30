@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +31,11 @@ from app.services.job_worker import (
 from app.services.preflight import (
     InvalidAudioConversionError,
     validate_audio_conversion_pair,
+)
+from app.services.probe_parser import parse_mkvmerge_json
+from app.services.subtitle_service import (
+    is_convertible_external_subtitle,
+    is_text_subtitle_kind,
 )
 from app.services.sse_broker import JobSSEBroker
 from app.services.upload_service import (
@@ -138,7 +144,7 @@ async def create_job(
     if payload.config.external_tracks:
         upload_service: UploadService = request.app.state.upload_service
         try:
-            await asyncio.to_thread(
+            resolved_ext = await asyncio.to_thread(
                 upload_service.resolve_external_tracks,
                 payload.config.external_tracks,
             )
@@ -152,6 +158,44 @@ async def create_job(
                 status_code=AppConstants.HTTP_NOT_FOUND,
                 detail=str(exc),
             ) from exc
+        for ext_cfg, ext_path in resolved_ext:
+            if ext_cfg.convert_to_srt and not is_convertible_external_subtitle(ext_path):
+                raise HTTPException(
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    detail=(
+                        f"External subtitle {ext_path.name!r} cannot be converted to .srt "
+                        "(only .ass, .ssa, and .vtt are eligible)."
+                    ),
+                )
+
+    embedded_sub_convs = [
+        track
+        for track in payload.config.tracks
+        if track.enabled and track.convert_to_srt
+    ]
+    if embedded_sub_convs and media_row is not None:
+        raw_json_str = str(media_row.get("raw_json") or "{}")
+        try:
+            parsed_raw = json.loads(raw_json_str) if raw_json_str else {}
+        except json.JSONDecodeError:
+            parsed_raw = {}
+        probe = parse_mkvmerge_json(parsed_raw if isinstance(parsed_raw, dict) else {})
+        tracks_by_id = {t.id: t for t in probe.tracks}
+        for track_cfg in embedded_sub_convs:
+            probed = tracks_by_id.get(track_cfg.id)
+            if probed is None or probed.type != "subtitles":
+                raise HTTPException(
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    detail=f"Subtitle track #{track_cfg.id} was not found in {media_row['filename']}.",
+                )
+            if not is_text_subtitle_kind(probed.subtitle_format_kind):
+                raise HTTPException(
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    detail=(
+                        f"Subtitle track #{track_cfg.id} ({probed.codec}) is a bitmap/image "
+                        "subtitle and requires OCR; cannot convert to .srt."
+                    ),
+                )
 
     if payload.config.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS:
         settings = request.app.state.settings

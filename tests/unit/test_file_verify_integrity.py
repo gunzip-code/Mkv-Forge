@@ -743,8 +743,11 @@ class TestVerifyWorkerAndApiEndToEnd:
         assert "mkvmerge warning(s)" not in html
         assert "job.output_mode === 'verify' ? job.warnings[0]" in html
 
-        # 4. File Info footer Verify Integrity button disables while file is busy or scanning
-        assert ':disabled="isFileBusy(infoModal.data) || isFileScanning(infoModal.data)"' in html
+        # 4. File Info footer Verify button disables via isInfoModalReadonly (busy, scanning, or exporting)
+        assert ':disabled="isInfoModalReadonly"' in html
+        assert "get isInfoModalReadonly()" in app_js
+        assert "this.isFileBusy(data)" in app_js
+        assert "this.isFileScanning(data)" in app_js
 
     def test_sse_reconnect_snapshot_clears_stale_rest_active_verify_job(self) -> None:
         """Reproduces stuck-at-57% bug: SSE reconnect snapshot with active_jobs=[] must clear stale REST active_jobs."""

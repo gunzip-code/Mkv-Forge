@@ -649,6 +649,7 @@
       cancelJobModal: null,
       infoModal: null,
       verifyModal: null,
+      exportingSubtitleFileIds: {},
 
       // Mobile Pull-to-Refresh gesture state
       pullRefresh: PR.createPullRefreshState(),
@@ -4465,10 +4466,14 @@
           const remainingRestActive = (this.jobsState.active_jobs || []).filter(
             (item) => item && item.id !== incomingJobId
           );
+          const remainingRestQueued = (this.jobsState.queued || []).filter(
+            (item) => item && item.id !== incomingJobId
+          );
           this.jobsState = {
             ...this.jobsState,
             active: remainingRestActive[0] || null,
             active_jobs: remainingRestActive,
+            queued: remainingRestQueued,
           };
         }
 
@@ -4511,11 +4516,29 @@
             this.editorFile &&
             payload.filepath === this.editorFile.filepath &&
             payload.status === C.STATUSES.COMPLETED &&
-            payload.stage !== "verifying"
+            payload.stage !== "verifying" &&
+            payload.stage !== C.SUBTITLES.STAGE_EXPORT
           ) {
             if (!Ed.isMp4File(this.editorFile)) {
               this.loadEditor(this.editorFile.id);
             }
+          }
+
+          if (
+            payload.status === C.STATUSES.COMPLETED &&
+            payload.stage === C.SUBTITLES.STAGE_EXPORT &&
+            this.infoModal &&
+            this.infoModal.data &&
+            this.infoModal.data.filepath === payload.filepath
+          ) {
+            const openInfoId = this.infoModal.data.id;
+            Api.getFileInfo(openInfoId)
+              .then((refreshed) => {
+                if (this.infoModal && this.infoModal.data && this.infoModal.data.id === openInfoId) {
+                  this.infoModal = { ...this.infoModal, data: refreshed };
+                }
+              })
+              .catch(() => {});
           }
 
           if (payload.status === C.STATUSES.COMPLETED) {
@@ -5266,7 +5289,7 @@
           }
           this.folders = data.folders || [];
           this.subfolders = includeFolderScope ? data.subfolders || [] : [];
-          this.otherFiles = includeFolderScope ? data.other_files || [] : [];
+          this.otherFiles = data.other_files || [];
           this.folderCounts = data.folder_counts || {};
           this.audioTypes = data.audio_types || [];
           this.facets = data.facets || {
@@ -5804,6 +5827,7 @@
             : this.userSettings.preferred_language || "eng",
           defaultTrack: existingExt ? Boolean(existingExt.defaultTrack) : false,
           forcedTrack: existingExt ? Boolean(existingExt.forcedTrack) : false,
+          convertToSrt: existingExt ? Boolean(existingExt.convertToSrt) : false,
           syncDelayMs: existingExt ? Number(existingExt.syncDelayMs || 0) : 0,
           storageDir: initialDir,
           storageSubfolders: [],
@@ -5860,6 +5884,9 @@
         this.importTrackModal.originalFilename = fileEntry.name;
         this.importTrackModal.sizeBytes = Number(fileEntry.size_bytes || 0);
         this.importTrackModal.error = null;
+        if (!Ed.isConvertibleExternalSubtitle(fileEntry.name)) {
+          this.importTrackModal.convertToSrt = false;
+        }
         if (!this.importTrackModal.titleManuallyEdited) {
           this.importTrackModal.trackName = Ed.buildDefaultExternalTitle(
             this.importTrackModal.language,
@@ -5903,6 +5930,9 @@
           this.importTrackModal.originalFilename = staged.original_filename;
           this.importTrackModal.sizeBytes = Number(staged.size_bytes || 0);
           this.importTrackModal.uploadProgress = 100;
+          if (!Ed.isConvertibleExternalSubtitle(staged.original_filename)) {
+            this.importTrackModal.convertToSrt = false;
+          }
           if (!this.importTrackModal.titleManuallyEdited) {
             this.importTrackModal.trackName = Ed.buildDefaultExternalTitle(
               this.importTrackModal.language,
@@ -5980,9 +6010,93 @@
           language: modal.language,
           defaultTrack: modal.defaultTrack,
           forcedTrack: modal.forcedTrack,
+          convertToSrt:
+            modal.kind === C.EXTERNAL_TRACKS.KIND_SUBTITLES &&
+            Boolean(modal.convertToSrt) &&
+            Ed.isConvertibleExternalSubtitle(
+              modal.originalFilename || modal.path || ""
+            ),
           syncDelayMs: modal.syncDelayMs,
         });
         this.importTrackModal = null;
+      },
+
+      get canConvertImportedSubtitle() {
+        const modal = this.importTrackModal;
+        if (!modal || modal.kind !== C.EXTERNAL_TRACKS.KIND_SUBTITLES) return false;
+        const candidateName = modal.originalFilename || modal.path || "";
+        return Ed.isConvertibleExternalSubtitle(candidateName);
+      },
+
+      get isInfoModalReadonly() {
+        if (!this.infoModal || !this.infoModal.data) return false;
+        const data = this.infoModal.data;
+        return (
+          this.isFileBusy(data) ||
+          this.isFileScanning(data) ||
+          Boolean(this.exportingSubtitleFileIds[data.id])
+        );
+      },
+
+      get infoModalActiveJob() {
+        if (!this.infoModal || !this.infoModal.data) return null;
+        return this.getFileJobStatus(this.infoModal.data);
+      },
+
+      async exportSubtitleTrack(fileId, trackId) {
+        if (!fileId || trackId === null || trackId === undefined) return;
+        if (this.exportingSubtitleFileIds[fileId]) return;
+        this.exportingSubtitleFileIds = {
+          ...this.exportingSubtitleFileIds,
+          [fileId]: true,
+        };
+        try {
+          const resp = await Api.exportSubtitles(fileId, [trackId]);
+          if (resp && resp.job && resp.job.id) {
+            const job = resp.job;
+            if (job.status === C.STATUSES.RUNNING) {
+              this.liveJobsById = {
+                ...this.liveJobsById,
+                [job.id]: {
+                  job_id: job.id,
+                  filepath: job.filepath,
+                  status: C.STATUSES.RUNNING,
+                  stage: C.SUBTITLES.STAGE_EXPORT,
+                  stage_label: "Exporting subtitle to .srt",
+                  percent: 0,
+                  speed: null,
+                  eta: null,
+                  lane: job.lane || C.JOB_LANES.IO,
+                },
+              };
+            } else {
+              const curQueued = Array.isArray(this.jobsState.queued)
+                ? this.jobsState.queued
+                : [];
+              if (!curQueued.some((q) => q && q.id === job.id)) {
+                this.jobsState = {
+                  ...this.jobsState,
+                  queued: [...curQueued, job],
+                };
+              }
+            }
+          }
+          const planned =
+            Array.isArray(resp.planned_filenames) && resp.planned_filenames.length > 0
+              ? resp.planned_filenames.join(", ")
+              : ".srt";
+          this.showToast(`Exporting subtitle → ${planned}`, "success");
+          await this.loadJobs({ force: true });
+        } catch (err) {
+          this.showToast(
+            (err && err.message) || "Failed to start subtitle export.",
+            "error"
+          );
+        } finally {
+          const next = { ...this.exportingSubtitleFileIds };
+          delete next[fileId];
+          this.exportingSubtitleFileIds = next;
+        }
       },
 
       removeImportedTrack(extId) {

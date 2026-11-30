@@ -1,7 +1,7 @@
 /* Pure File Editor state factory, logical codec matrix, track preview, and Job payload serializer. */
 
 (function attachEditorHelpers(global) {
-  const { EDITOR, EXTERNAL_TRACKS, CHAPTERS } = global.MKVForgeConstants;
+  const { EDITOR, EXTERNAL_TRACKS, CHAPTERS, SUBTITLES } = global.MKVForgeConstants;
 
   function formatChannelLabel(channels) {
     const count = Number(channels || 0);
@@ -722,6 +722,33 @@
     return String(fileDetail.filename).toLowerCase().endsWith(".mp4");
   }
 
+  function isConvertibleExternalSubtitle(filename) {
+    if (!filename) return false;
+    const lower = String(filename).trim().toLowerCase();
+    const exts =
+      (SUBTITLES && SUBTITLES.CONVERTIBLE_EXTERNAL_EXTENSIONS) || [
+        ".ass",
+        ".ssa",
+        ".vtt",
+      ];
+    return exts.some((ext) => lower.endsWith(ext));
+  }
+
+  function isStyledTextSubtitleTrack(track) {
+    if (!track || track.type !== "subtitles") return false;
+    const fmt = String(track.subtitle_format_kind || "").toLowerCase();
+    return fmt === ((SUBTITLES && SUBTITLES.FORMATS && SUBTITLES.FORMATS.STYLED_TEXT) || "styled_text");
+  }
+
+  function isExportableTextSubtitleTrack(track) {
+    if (!track || track.type !== "subtitles") return false;
+    const fmt = String(track.subtitle_format_kind || "").toLowerCase();
+    const srtFmt = (SUBTITLES && SUBTITLES.FORMATS && SUBTITLES.FORMATS.SRT) || "srt";
+    const styledFmt =
+      (SUBTITLES && SUBTITLES.FORMATS && SUBTITLES.FORMATS.STYLED_TEXT) || "styled_text";
+    return fmt === srtFmt || fmt === styledFmt;
+  }
+
   function stripFileExtension(filename) {
     const raw = String(filename || "").trim();
     const lastDot = raw.lastIndexOf(".");
@@ -897,6 +924,9 @@
         original_flag_visual_impaired: Boolean(t.flag_visual_impaired),
         audio_channels: t.audio_channels ?? null,
         audio_index: t.audio_index ?? null,
+        subtitle_index: t.subtitle_index ?? null,
+        subtitle_format_kind: t.subtitle_format_kind || null,
+        convert_to_srt: false,
         pixel_dimensions: t.pixel_dimensions || null,
         minimum_timestamp_ns: Number(t.minimum_timestamp_ns || 0),
         sync_delay_ms: Number(t.sync_delay_ms || 0),
@@ -1208,6 +1238,10 @@
       language: String(draft.language || EDITOR.DEFAULT_LANGUAGE).trim() || EDITOR.DEFAULT_LANGUAGE,
       defaultTrack: Boolean(draft.defaultTrack),
       forcedTrack: Boolean(draft.forcedTrack),
+      convertToSrt:
+        draft.kind !== EXTERNAL_TRACKS.KIND_AUDIO &&
+        Boolean(draft.convertToSrt) &&
+        isConvertibleExternalSubtitle(draft.originalFilename || draft.path || ""),
       syncDelayMs: Math.max(
         EXTERNAL_TRACKS.MIN_SYNC_DELAY_MS,
         Math.min(
@@ -1533,7 +1567,8 @@
         Boolean(t.flag_original) !== Boolean(t.original_flag_original) ||
         Boolean(t.flag_commentary) !== Boolean(t.original_flag_commentary) ||
         Boolean(t.flag_hearing_impaired) !== Boolean(t.original_flag_hearing_impaired) ||
-        Boolean(t.flag_visual_impaired) !== Boolean(t.original_flag_visual_impaired)
+        Boolean(t.flag_visual_impaired) !== Boolean(t.original_flag_visual_impaired) ||
+        Boolean(t.enabled && t.convert_to_srt)
     );
   }
 
@@ -1547,6 +1582,12 @@
       return false;
     }
     if (Array.isArray(editorState.externalTracks) && editorState.externalTracks.length > 0) {
+      return false;
+    }
+    if (
+      Array.isArray(editorState.tracks) &&
+      editorState.tracks.some((t) => Boolean(t.convert_to_srt))
+    ) {
       return false;
     }
     if (
@@ -1618,6 +1659,15 @@
     if (importedSubCount > 0) {
       parts.push(
         `+ ${importedSubCount} Imported ${importedSubCount === 1 ? "Sub" : "Subs"}`
+      );
+    }
+
+    const convertedSubCount = (editorState.tracks || []).filter(
+      (t) => t.enabled && Boolean(t.convert_to_srt)
+    ).length;
+    if (convertedSubCount > 0) {
+      parts.push(
+        `Convert ${convertedSubCount} ${convertedSubCount === 1 ? "Sub" : "Subs"} → SRT`
       );
     }
 
@@ -1792,6 +1842,11 @@
       language: ext.language || EDITOR.DEFAULT_LANGUAGE,
       default_track: Boolean(ext.defaultTrack),
       forced_track: Boolean(ext.forcedTrack),
+      convert_to_srt: Boolean(
+        ext.kind === EXTERNAL_TRACKS.KIND_SUBTITLES &&
+          ext.convertToSrt &&
+          isConvertibleExternalSubtitle(ext.originalFilename || ext.path || "")
+      ),
       sync_delay_ms: Number(ext.syncDelayMs || 0),
       order_index: externalOrderIndexById.has(ext.id)
         ? externalOrderIndexById.get(ext.id)
@@ -1913,6 +1968,9 @@
           ) {
             trackPayload.flag_visual_impaired = Boolean(t.flag_visual_impaired);
           }
+          if (t.type === "subtitles" && t.enabled && Boolean(t.convert_to_srt)) {
+            trackPayload.convert_to_srt = true;
+          }
           return trackPayload;
         }),
         external_tracks: externalTracks,
@@ -1957,6 +2015,9 @@
     isAac51Track,
     isSurroundTrack,
     isMp4File,
+    isConvertibleExternalSubtitle,
+    isStyledTextSubtitleTrack,
+    isExportableTextSubtitleTrack,
     stripFileExtension,
     ensureMkvFilename,
     normalizeDisplayFolder,

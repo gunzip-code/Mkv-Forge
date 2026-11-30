@@ -381,6 +381,14 @@
           mode,
         }),
       }),
+    exportSubtitles: (fileId, trackIds) =>
+      requestJson(`${API.FILES}/${encodeURIComponent(fileId)}/subtitles/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          track_ids: Array.isArray(trackIds) ? trackIds : [trackIds],
+        }),
+      }),
     moveFiles: (fileIds, destinationFolder) =>
       requestJson(`${API.FILES}/move`, {
         method: "POST",

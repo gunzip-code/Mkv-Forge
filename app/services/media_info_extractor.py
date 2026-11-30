@@ -26,6 +26,7 @@ from app.services.probe_parser import (
     extract_track_size_bytes,
     parse_mkvmerge_json,
 )
+from app.services.subtitle_service import classify_subtitle_track
 
 _NS_PER_SEC: float = 1_000_000_000.0
 _US_PER_SEC: float = 1_000_000.0
@@ -371,10 +372,18 @@ def extract_media_file_info(
             audio_counter += 1
         elif track_type == "subtitles":
             raw_text_subs = props.get("text_subtitles")
+            text_subs_bool = (
+                bool(raw_text_subs) if isinstance(raw_text_subs, bool) else None
+            )
+            sub_idx = len(subtitle_tracks)
             subtitle_tracks.append(
                 DetailedTrackInfo(
                     **common_kwargs,
-                    text_subtitles=bool(raw_text_subs) if isinstance(raw_text_subs, bool) else None,
+                    subtitle_index=sub_idx,
+                    subtitle_format_kind=classify_subtitle_track(
+                        raw_codec, codec_id, text_subs_bool
+                    ),  # type: ignore[arg-type]
+                    text_subtitles=text_subs_bool,
                     encoding=_clean_str(props.get("encoding")),
                 )
             )

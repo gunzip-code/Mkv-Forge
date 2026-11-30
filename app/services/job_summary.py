@@ -153,6 +153,19 @@ def summarize_job_changes(
         label = f"{prefix} → {new_name}" if new_name else prefix
         return AppConstants.JOB_OP_RENAME, [JobChangeItem(kind="changed", label=label)]
 
+    if op == AppConstants.JOB_OP_EXPORT_SUBTITLES:
+        track_ids = raw.get("export_subtitle_track_ids")
+        count = len(track_ids) if isinstance(track_ids, list) else 1
+        noun = "subtitle" if count == 1 else "subtitles"
+        out_name = _basename(output_filepath)
+        suffix = f" → {out_name}" if out_name else ""
+        return AppConstants.JOB_OP_EXPORT_SUBTITLES, [
+            JobChangeItem(
+                kind="output",
+                label=f"Exported {count} {noun} (.srt){suffix}",
+            )
+        ]
+
     changes: list[JobChangeItem] = []
 
     # 1. Stage 1 Added Audio & optional dropped source audio
@@ -218,8 +231,9 @@ def summarize_job_changes(
                 if b
             ]
             detail = f" ({' • '.join(bits)})" if bits else ""
+            srt_tag = " → SRT" if bool(ext.get("convert_to_srt")) else ""
             changes.append(
-                JobChangeItem(kind="added", label=f"+ {kind_label}{detail}")
+                JobChangeItem(kind="added", label=f"+ {kind_label}{detail}{srt_tag}")
             )
 
     # 2. Container title & metadata stripping
@@ -277,10 +291,11 @@ def summarize_job_changes(
                 )
             )
 
-    # 3. Removed / dropped tracks grouped by type
+    # 3. Removed / dropped tracks grouped by type + converted embedded subtitles
     tracks = raw.get("tracks")
     if isinstance(tracks, list):
         removed_counts: dict[str, int] = {}
+        converted_sub_count = 0
         for track in tracks:
             if not isinstance(track, dict):
                 continue
@@ -288,6 +303,17 @@ def summarize_job_changes(
                 t_type = str(track.get("type") or "track").lower()
                 label = _TRACK_TYPE_LABEL_MAP.get(t_type, t_type)
                 removed_counts[label] = removed_counts.get(label, 0) + 1
+            elif track.get("convert_to_srt") is True:
+                converted_sub_count += 1
+
+        if converted_sub_count > 0:
+            noun = "subtitle" if converted_sub_count == 1 else "subtitles"
+            changes.append(
+                JobChangeItem(
+                    kind="changed",
+                    label=f"Converted {converted_sub_count} {noun} → SRT",
+                )
+            )
 
         for label, count in removed_counts.items():
             noun = "track" if count == 1 else "tracks"

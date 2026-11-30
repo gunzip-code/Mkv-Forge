@@ -18,6 +18,7 @@ from app.services.ffprobe_parser import (
     extract_deep_audio_entry,
     extract_deep_video_entry,
 )
+from app.services.subtitle_service import classify_subtitle_track
 
 _STATISTICS_TAG_KEYS: frozenset[str] = frozenset(
     {
@@ -553,6 +554,8 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
         audio_channels: int | None = None
         audio_sampling_freq: int | None = None
         audio_index: int | None = None
+        subtitle_index: int | None = None
+        subtitle_format_kind: str | None = None
         pixel_dimensions: str | None = None
 
         if track_type == "video":
@@ -603,7 +606,14 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
             )
 
         elif track_type == "subtitles":
+            subtitle_index = subtitle_count
             subtitle_count += 1
+            raw_text_subs = props.get("text_subtitles")
+            subtitle_format_kind = classify_subtitle_track(
+                raw_codec,
+                codec_id,
+                bool(raw_text_subs) if isinstance(raw_text_subs, bool) else None,
+            )
 
         parsed_tracks.append(
             ParsedTrackInfo(
@@ -623,6 +633,8 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
                 audio_channels=audio_channels,
                 audio_sampling_frequency=audio_sampling_freq,
                 audio_index=audio_index,
+                subtitle_index=subtitle_index,
+                subtitle_format_kind=subtitle_format_kind,  # type: ignore[arg-type]
                 pixel_dimensions=pixel_dimensions,
                 minimum_timestamp_ns=minimum_timestamp_ns,
                 sync_delay_ms=sync_delay_ms,

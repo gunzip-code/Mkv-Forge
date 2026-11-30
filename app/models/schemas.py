@@ -99,6 +99,8 @@ class ParsedTrackInfo(BaseModel):
     audio_channels: int | None = None
     audio_sampling_frequency: int | None = None
     audio_index: int | None = None
+    subtitle_index: int | None = None
+    subtitle_format_kind: Literal["srt", "styled_text", "bitmap", "unknown"] | None = None
     pixel_dimensions: str | None = None
     minimum_timestamp_ns: int = 0
     sync_delay_ms: int = 0
@@ -352,6 +354,8 @@ class DetailedTrackInfo(BaseModel):
     object_audio: str | None = None
     compatible: bool | None = None
     # Subtitle-specific
+    subtitle_index: int | None = None
+    subtitle_format_kind: Literal["srt", "styled_text", "bitmap", "unknown"] | None = None
     text_subtitles: bool | None = None
     encoding: str | None = None
 
@@ -368,6 +372,20 @@ class MediaDiagnosticItem(BaseModel):
     detail: str
     suggestion: str
     track_id: int | None = None
+
+
+class SidecarSubtitleInfo(BaseModel):
+    """Sidecar subtitle file discovered on disk next to a media file."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    filepath: str
+    ext: str
+    size_bytes: int = 0
+    language_hint: str | None = None
+    forced: bool = False
+    hearing_impaired: bool = False
 
 
 class MediaFileInfoResponse(BaseModel):
@@ -395,6 +413,7 @@ class MediaFileInfoResponse(BaseModel):
     video_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
     audio_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
     subtitle_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
+    sidecar_subtitles: list[SidecarSubtitleInfo] = Field(default_factory=list)
     other_tracks: list[DetailedTrackInfo] = Field(default_factory=list)
     attachments: list[AttachmentInfo] = Field(default_factory=list)
     tag_entries: list[TagKeyValueInfo] = Field(default_factory=list)
@@ -998,6 +1017,20 @@ class TrackEditConfig(BaseModel):
     flag_commentary: bool | None = None
     flag_hearing_impaired: bool | None = None
     flag_visual_impaired: bool | None = None
+    convert_to_srt: bool = False
+
+    @model_validator(mode="after")
+    def _validate_subtitle_conversion(self) -> "TrackEditConfig":
+        if self.convert_to_srt:
+            if self.type != "subtitles":
+                raise ValueError(
+                    "convert_to_srt is only supported for subtitle tracks"
+                )
+            if not self.enabled:
+                raise ValueError(
+                    "convert_to_srt cannot be enabled on a disabled subtitle track"
+                )
+        return self
 
 
 class ExternalTrackConfig(BaseModel):
@@ -1021,6 +1054,7 @@ class ExternalTrackConfig(BaseModel):
         le=AppConstants.MAX_SYNC_DELAY_MS,
     )
     order_index: int | None = Field(default=None, ge=0)
+    convert_to_srt: bool = False
 
     @model_validator(mode="after")
     def _validate_source_locator(self) -> "ExternalTrackConfig":
@@ -1030,17 +1064,20 @@ class ExternalTrackConfig(BaseModel):
         elif self.source == AppConstants.EXTERNAL_TRACK_SOURCE_UPLOAD:
             if not self.upload_id or not self.upload_id.strip():
                 raise ValueError("upload_id is required when external track source is 'upload'")
+        if self.convert_to_srt and self.kind != AppConstants.EXTERNAL_TRACK_KIND_SUBTITLES:
+            raise ValueError("convert_to_srt is only supported for external subtitle tracks")
         return self
 
 
 class JobConfig(BaseModel):
-    """Full remux, copy, or integrity verification specification."""
+    """Full remux, copy, integrity verification, or sidecar subtitle export specification."""
 
     model_config = ConfigDict(frozen=True)
 
-    operation: Literal["remux", "copy", "verify"] = AppConstants.JOB_OP_REMUX  # type: ignore[assignment]
+    operation: Literal["remux", "copy", "verify", "export_subtitles"] = AppConstants.JOB_OP_REMUX  # type: ignore[assignment]
     copy_destination_folder: str | None = None
     verify_mode: Literal["quick", "deep"] = AppConstants.VERIFY_MODE_QUICK  # type: ignore[assignment]
+    export_subtitle_track_ids: list[int] = Field(default_factory=list)
     container: ContainerMetadataConfig = Field(default_factory=ContainerMetadataConfig)
     audio_conversion: AudioConversionConfig = Field(
         default_factory=AudioConversionConfig
@@ -1606,6 +1643,7 @@ class BatchTrackFilterRule(BaseModel):
         AppConstants.BATCH_KEEP_TRACKS_ALL  # type: ignore[assignment]
     )
     keep_subtitle_languages: list[str] = Field(default_factory=list)
+    convert_styled_subs_to_srt: bool = False
 
 
 class BatchRenameRule(BaseModel):
@@ -1839,6 +1877,39 @@ class JobTemplateUpsertRequest(BaseModel):
         max_length=AppConstants.TEMPLATE_MAX_DESCRIPTION_LEN,
     )
     rule: BatchRuleSpec
+
+
+class SubtitleExportRequest(BaseModel):
+    """Request payload for POST /api/files/{file_id}/subtitles/export."""
+
+    model_config = ConfigDict(frozen=True)
+
+    track_ids: list[int] = Field(
+        min_length=1,
+        max_length=AppConstants.SUBTITLE_MAX_EXPORT_TRACKS,
+    )
+
+    @model_validator(mode="after")
+    def _validate_unique_non_negative_ids(self) -> "SubtitleExportRequest":
+        seen: set[int] = set()
+        for tid in self.track_ids:
+            if tid < 0:
+                raise ValueError("Subtitle track IDs must be non-negative integers")
+            if tid in seen:
+                raise ValueError(f"Duplicate subtitle track ID: {tid}")
+            seen.add(tid)
+        return self
+
+
+class SubtitleExportResponse(BaseModel):
+    """Response payload for POST /api/files/{file_id}/subtitles/export."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job: JobItemResponse
+    track_ids: list[int]
+    planned_filenames: list[str]
+
 
 
 

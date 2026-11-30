@@ -53,10 +53,10 @@ class TestOtherFilesListingAndOps:
         (movies / "Film.mkv.mkvforge.tmp").write_bytes(b"temp")
         (movies / "Downloading.mkv.part").write_bytes(b"part")
 
-        # 1. Default setting (show_media_files_only=True, ".mkv, .mp4") -> other_files is empty
+        # 1. Default setting (show_media_files_only=True, ".mkv, .mp4, .srt") -> .srt is visible, .nfo/.jpg/.part hidden
         r1 = await api_client.get("/api/files", params={"folder": "/movies"})
         assert r1.status_code == AppConstants.HTTP_OK
-        assert r1.json()["other_files"] == []
+        assert [f["name"] for f in r1.json()["other_files"]] == ["Film.srt"]
 
         # 2. Add "srt, NFO" (unnormalized) -> normalized to ".mkv, .mp4, .srt, .nfo"
         patch_ext = await api_client.patch(

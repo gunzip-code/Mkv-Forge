@@ -28,6 +28,8 @@ from app.models.schemas import (
     OtherFileMoveRequest,
     OtherFileOpResponse,
     OtherFileRenameRequest,
+    SubtitleExportRequest,
+    SubtitleExportResponse,
 )
 from app.services.file_copy_runner import (
     check_copy_disk_space,
@@ -39,6 +41,12 @@ from app.services.file_ops_service import FileOpError, FileOpsService
 from app.services.folder_sync import FolderReconcileCache
 from app.services.job_worker import DuplicateJobError, JobWorker
 from app.services.preflight import InsufficientDiskSpaceError
+from app.services.subtitle_service import (
+    SubtitleConversionError,
+    build_sidecar_srt_path,
+    find_conflicting_media_replace_job,
+    resolve_exportable_subtitle_tracks,
+)
 from app.services.watcher import LibraryWatcher
 from app.utils.paths import PathSafetyError, safe_resolve_path
 
@@ -721,3 +729,132 @@ async def duplicate_file(
 
     _invalidate_cache_for_paths(request, str(created.get("filepath") or ""))
     return _row_to_list_item(created)
+
+
+@router.post(
+    "/{file_id}/subtitles/export",
+    response_model=SubtitleExportResponse,
+    status_code=AppConstants.HTTP_ACCEPTED,
+)
+async def export_file_subtitles(
+    request: Request,
+    file_id: int,
+    payload: SubtitleExportRequest,
+) -> JSONResponse:
+    """Enqueue a single-pass sidecar `.srt` export job on the `io` lane.
+
+    Enforces Guardrail #2 (409 Conflict if a `media`-lane replace job or active
+    job targets this file) and rejects bitmap/image subtitle tracks (PGS/VobSub).
+    """
+    media_repo: MediaFileRepository = request.app.state.media_repo
+    job_repo: JobRepository = request.app.state.job_repo
+    job_worker: JobWorker = request.app.state.job_worker
+    settings = request.app.state.settings
+
+    row = await asyncio.to_thread(media_repo.get_by_id, file_id)
+    if row is None:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_NOT_FOUND,
+            detail=f"Media file {file_id} not found",
+        )
+
+    if (
+        str(row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
+        == AppConstants.FILE_SCAN_STATUS_SCANNING
+    ):
+        raise HTTPException(
+            status_code=AppConstants.HTTP_CONFLICT,
+            detail=f"Cannot export subtitles for {row['filename']} while metadata scan is in progress.",
+        )
+
+    rel_filepath = str(row["filepath"])
+    replace_conflict = await asyncio.to_thread(
+        find_conflicting_media_replace_job,
+        job_repo,
+        rel_filepath,
+    )
+    if replace_conflict is not None:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_CONFLICT,
+            detail=(
+                f"Cannot export subtitles for {row['filename']}: a replace job "
+                f"({replace_conflict['id']}) is currently active on the media lane."
+            ),
+        )
+
+    try:
+        resolved_tracks = resolve_exportable_subtitle_tracks(
+            str(row.get("raw_json") or "{}"),
+            payload.track_ids,
+        )
+    except SubtitleConversionError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        source_path = await asyncio.to_thread(
+            safe_resolve_path, rel_filepath, settings.storage_dir
+        )
+    except PathSafetyError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    if not source_path.is_file():
+        raise HTTPException(
+            status_code=AppConstants.HTTP_NOT_FOUND,
+            detail=f"Source media file not found on disk: {row['filename']}",
+        )
+
+    reserved_targets: set = set()
+    planned_filenames: list[str] = []
+    try:
+        for tr in resolved_tracks:
+            planned = await asyncio.to_thread(
+                build_sidecar_srt_path,
+                source_path,
+                language=tr.language,
+                language_ietf=tr.language_ietf,
+                forced=tr.forced_track,
+                hearing_impaired=tr.flag_hearing_impaired,
+                reserved_paths=reserved_targets,
+            )
+            reserved_targets.add(planned)
+            planned_filenames.append(planned.name)
+    except SubtitleConversionError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    actor_id, actor_name = extract_request_actor(request)
+    config = JobConfig(
+        operation=AppConstants.JOB_OP_EXPORT_SUBTITLES,  # type: ignore[arg-type]
+        export_subtitle_track_ids=list(payload.track_ids),
+    )
+
+    try:
+        job_row = await job_worker.enqueue_job(
+            filepath=rel_filepath,
+            config=config,
+            created_by_user_id=actor_id,
+            created_by_name=actor_name,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    response_model = SubtitleExportResponse(
+        job=_row_to_job_item(job_row),
+        track_ids=list(payload.track_ids),
+        planned_filenames=planned_filenames,
+    )
+    return JSONResponse(
+        status_code=AppConstants.HTTP_ACCEPTED,
+        content=response_model.model_dump(),
+    )

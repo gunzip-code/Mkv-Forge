@@ -14,6 +14,10 @@ from app.models.schemas import (
     ParsedTrackInfo,
     TagKeyValueInfo,
 )
+from app.services.ffprobe_parser import (
+    extract_deep_audio_entry,
+    extract_deep_video_entry,
+)
 
 _STATISTICS_TAG_KEYS: frozenset[str] = frozenset(
     {
@@ -61,6 +65,7 @@ class ParsedMediaProbe:
     audio_summary_json: str
     subtitle_count: int
     tracks: list[ParsedTrackInfo]
+    video_dv_profile: str | None = None
     global_tags_count: int = 0
     track_tags_count: int = 0
     attachments: tuple[AttachmentInfo, ...] = ()
@@ -167,9 +172,13 @@ def _has_dolby_vision_signal(
 
 
 def _classify_video_dynamic_range(
-    raw_codec: str, codec_id: str | None, props: dict[str, Any]
+    raw_codec: str,
+    codec_id: str | None,
+    props: dict[str, Any],
+    *,
+    deep_video: dict[str, Any] | None = None,
 ) -> str:
-    """Classify a video track as DV, DV HDR, HDR10, HLG, HDR, or SDR."""
+    """Classify a video track as DV, DV HDR, HDR10+, HDR10, HLG, HDR, or SDR."""
     raw_transfer = _first_present(props, AppConstants.COLOR_TRANSFER_KEYS)
     transfer = _safe_int(raw_transfer)
     transfer_str = str(raw_transfer or "").lower()
@@ -182,6 +191,29 @@ def _classify_video_dynamic_range(
     matrix = _safe_int(raw_matrix)
     matrix_str = str(raw_matrix or "").lower()
 
+    deep_dv_profile = (
+        _safe_int(deep_video.get("dv_profile"))
+        if isinstance(deep_video, dict)
+        else None
+    )
+    deep_dv_compat = (
+        _safe_int(deep_video.get("dv_compat_id"))
+        if isinstance(deep_video, dict)
+        else None
+    )
+    deep_hdr10_plus = bool(deep_video.get("hdr10_plus")) if isinstance(deep_video, dict) else False
+    deep_is_pq = bool(deep_video.get("is_pq")) if isinstance(deep_video, dict) else False
+    deep_transfer_str = (
+        str(deep_video.get("color_transfer") or "").lower()
+        if isinstance(deep_video, dict)
+        else ""
+    )
+    deep_primaries_str = (
+        str(deep_video.get("color_primaries") or "").lower()
+        if isinstance(deep_video, dict)
+        else ""
+    )
+
     has_mastering = any(
         props.get(key) is not None for key in AppConstants.HDR_MASTERING_KEYS
     )
@@ -189,19 +221,24 @@ def _classify_video_dynamic_range(
         transfer == AppConstants.COLOR_TRANSFER_PQ
         or "smpte2084" in transfer_str
         or "pq" == transfer_str
+        or deep_is_pq
     )
     has_hlg = (
         transfer == AppConstants.COLOR_TRANSFER_HLG
         or "arib-std-b67" in transfer_str
         or "hlg" in transfer_str
+        or "arib-std-b67" in deep_transfer_str
     )
     has_bt2020 = (
         primaries == AppConstants.COLOR_PRIMARIES_BT2020
         or matrix in AppConstants.COLOR_MATRIX_BT2020_TYPES
         or "bt2020" in primaries_str
         or "bt2020" in matrix_str
+        or "bt2020" in deep_primaries_str
     )
-    has_dv = _has_dolby_vision_signal(raw_codec, codec_id, props)
+    has_dv = _has_dolby_vision_signal(raw_codec, codec_id, props) or (
+        deep_dv_profile is not None
+    )
 
     track_name = str(props.get("track_name") or "").lower()
     name_has_hdr10 = bool(re.search(r"\bhdr10\+?\b", track_name))
@@ -209,9 +246,21 @@ def _classify_video_dynamic_range(
     name_has_hdr = bool(re.search(r"\bhdr\b", track_name))
 
     if has_dv:
-        if has_pq or has_mastering or name_has_hdr10 or name_has_hdr:
+        if deep_dv_profile == AppConstants.DV_PROFILE_NO_FALLBACK:
+            return AppConstants.DYNAMIC_RANGE_DV
+        if (
+            has_pq
+            or has_mastering
+            or deep_hdr10_plus
+            or deep_dv_profile == AppConstants.DV_PROFILE_BLURAY_DUAL_LAYER
+            or deep_dv_compat in AppConstants.DV_HDR_COMPAT_IDS
+            or name_has_hdr10
+            or name_has_hdr
+        ):
             return AppConstants.DYNAMIC_RANGE_DV_HDR
         return AppConstants.DYNAMIC_RANGE_DV
+    if deep_hdr10_plus:
+        return AppConstants.DYNAMIC_RANGE_HDR10_PLUS
     if has_pq or name_has_hdr10:
         return AppConstants.DYNAMIC_RANGE_HDR10
     if has_hlg or name_has_hlg:
@@ -464,7 +513,9 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
     resolution: str | None = None
     video_codec: str | None = None
     video_dynamic_range: str | None = None
+    video_dv_profile: str | None = None
     subtitle_count = 0
+    video_counter = 0
     audio_counter = 0
 
     for item in raw_tracks:
@@ -505,6 +556,8 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
         pixel_dimensions: str | None = None
 
         if track_type == "video":
+            deep_video = extract_deep_video_entry(payload, video_counter)
+            video_counter += 1
             raw_dims = props.get("pixel_dimensions")
             pixel_dimensions = str(raw_dims).strip() if raw_dims else None
             if resolution is None:
@@ -513,14 +566,26 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
                 video_codec = _normalize_video_codec(raw_codec, codec_id)
             if video_dynamic_range is None:
                 video_dynamic_range = _classify_video_dynamic_range(
-                    raw_codec, codec_id, props
+                    raw_codec, codec_id, props, deep_video=deep_video
                 )
+            if video_dv_profile is None and isinstance(deep_video, dict):
+                raw_dv_label = deep_video.get("dv_label")
+                if isinstance(raw_dv_label, str) and raw_dv_label.strip():
+                    video_dv_profile = raw_dv_label.strip()
 
         elif track_type == "audio":
             audio_channels = _safe_int(props.get("audio_channels"))
             audio_sampling_freq = _safe_int(props.get("audio_sampling_frequency"))
             audio_index = audio_counter
             audio_counter += 1
+            deep_audio = extract_deep_audio_entry(payload, audio_index)
+            object_audio = (
+                str(deep_audio["object_audio"]).strip()
+                if isinstance(deep_audio, dict)
+                and isinstance(deep_audio.get("object_audio"), str)
+                and deep_audio["object_audio"].strip()
+                else None
+            )
 
             if _is_aac_51(raw_codec, codec_id, audio_channels):
                 has_aac_51 = True
@@ -533,6 +598,7 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
                     channels=audio_channels,
                     channel_layout=_format_channel_layout(audio_channels),
                     language=language,
+                    object_audio=object_audio,
                 )
             )
 
@@ -581,6 +647,7 @@ def parse_mkvmerge_json(payload: dict[str, Any]) -> ParsedMediaProbe:
         resolution=resolution,
         video_codec=video_codec,
         video_dynamic_range=video_dynamic_range,
+        video_dv_profile=video_dv_profile,
         audio_summary=audio_summaries,
         audio_summary_json=audio_summary_json,
         subtitle_count=subtitle_count,

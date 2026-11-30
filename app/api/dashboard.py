@@ -57,7 +57,7 @@ _RESOLUTION_LABELS: tuple[tuple[str, str], ...] = (
     ("SD", "SD"),
     ("Other", "Other Resolution"),
 )
-_DYNAMIC_RANGE_ORDER: tuple[str, ...] = ("DV HDR", "DV", "HDR10", "HLG", "HDR", "SDR")
+_DYNAMIC_RANGE_ORDER: tuple[str, ...] = ("DV HDR", "DV", "HDR10+", "HDR10", "HLG", "HDR", "SDR")
 
 
 def _build_storage_slices(

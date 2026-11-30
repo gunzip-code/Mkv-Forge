@@ -42,9 +42,15 @@ from app.services.thumbnail_service import (
     get_or_extract_thumbnail,
     is_other_file_thumbnail_candidate,
 )
+from app.services.deep_probe_service import (
+    merge_deep_probe_into_payload,
+    probe_file_deep,
+)
+from app.services.ffprobe_parser import has_current_ffprobe_deep
 from app.services.scanner import (
     LibraryScanner,
     ProbeError,
+    exec_probe_subprocess,
     probe_container_tags_with_ffprobe,
 )
 from app.services.watcher import LibraryWatcher
@@ -84,6 +90,7 @@ def _row_to_list_item(
         resolution=row.get("resolution"),
         video_codec=row.get("video_codec"),
         video_dynamic_range=row.get("video_dynamic_range"),
+        video_dv_profile=row.get("video_dv_profile"),
         audio_summary=audio_summary,
         subtitle_count=int(row.get("subtitle_count") or 0),
         container_title=container_title,
@@ -127,11 +134,36 @@ def _row_to_detail(
     )
 
 
+def _has_active_job_for_filepath(
+    job_repo: JobRepository | None,
+    filepath: str,
+) -> bool:
+    """Return True if any currently running job targets `filepath`."""
+    if job_repo is None:
+        return False
+    target = str(filepath or "").strip().lstrip("/")
+    if not target:
+        return False
+    for job in job_repo.list_active():
+        active_fp = str(job.get("filepath") or "").strip().lstrip("/")
+        if active_fp == target:
+            return True
+    return False
+
+
 async def _enrich_raw_payload_tags(
     request: Request,
     row: dict[str, Any],
+    *,
+    include_deep: bool = False,
 ) -> dict[str, Any]:
-    """Parse `row['raw_json']` and enrich `container_tags` via ffprobe if global_tags exist."""
+    """Parse `row['raw_json']` and lazily enrich `ffprobe_deep` & `container_tags` if missing.
+
+    - Only performs deep FFprobe backfill when `include_deep=True` (File Info view),
+      the row is in `'ready'` state with parsed tracks, and no active job owns the file.
+    - Persists lazily discovered `ffprobe_deep` metadata back to SQLite with an
+      optimistic `(mtime, size_bytes)` guard so stale probes cannot clobber rescans.
+    """
     raw_json_str = str(row.get("raw_json") or "{}")
     try:
         parsed = json.loads(raw_json_str)
@@ -139,21 +171,78 @@ async def _enrich_raw_payload_tags(
         return {}
     if not isinstance(parsed, dict):
         return {}
+
+    scan_status = str(row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
+    raw_tracks = parsed.get("tracks")
+    has_parsed_tracks = isinstance(raw_tracks, list) and len(raw_tracks) > 0
+    needs_deep = (
+        include_deep
+        and scan_status == AppConstants.FILE_SCAN_STATUS_READY
+        and has_parsed_tracks
+        and not has_current_ffprobe_deep(parsed)
+    )
     global_tags = parsed.get("global_tags")
-    if (
+    needs_tags = (
         isinstance(global_tags, list)
         and len(global_tags) > 0
         and "container_tags" not in parsed
-    ):
-        try:
-            storage_dir = request.app.state.settings.storage_dir
-            abs_path = safe_resolve_path(str(row["filepath"]), storage_dir)
-            if abs_path.is_file():
-                tags = await probe_container_tags_with_ffprobe(abs_path)
-                if tags:
-                    parsed["container_tags"] = tags
-        except Exception:
-            pass
+    )
+    if not needs_deep and not needs_tags:
+        return parsed
+
+    try:
+        storage_dir = request.app.state.settings.storage_dir
+        rel_filepath = str(row["filepath"])
+        abs_path = safe_resolve_path(rel_filepath, storage_dir)
+        if not await asyncio.to_thread(abs_path.is_file):
+            return parsed
+
+        if needs_deep:
+            job_repo: JobRepository | None = getattr(request.app.state, "job_repo", None)
+            if await asyncio.to_thread(_has_active_job_for_filepath, job_repo, rel_filepath):
+                needs_deep = False
+
+        if needs_deep:
+            deep_payload = await probe_file_deep(
+                abs_path,
+                exec_fn=exec_probe_subprocess,
+            )
+            updated, changed = merge_deep_probe_into_payload(parsed, deep_payload)
+            if changed:
+                parsed = updated
+                file_id = row.get("id")
+                media_repo: MediaFileRepository | None = getattr(
+                    request.app.state, "media_repo", None
+                )
+                if media_repo is not None and file_id is not None:
+                    refreshed_probe = parse_mkvmerge_json(parsed)
+                    updated_raw_json = json.dumps(parsed, separators=(",", ":"))
+                    expected_mtime = (
+                        float(row["mtime"]) if row.get("mtime") is not None else None
+                    )
+                    expected_size = (
+                        int(row["size_bytes"])
+                        if row.get("size_bytes") is not None
+                        else None
+                    )
+                    await asyncio.to_thread(
+                        media_repo.update_deep_probe_metadata,
+                        int(file_id),
+                        raw_json=updated_raw_json,
+                        video_dynamic_range=refreshed_probe.video_dynamic_range,
+                        video_dv_profile=refreshed_probe.video_dv_profile,
+                        audio_summary_json=refreshed_probe.audio_summary_json,
+                        expected_mtime=expected_mtime,
+                        expected_size_bytes=expected_size,
+                    )
+                return parsed
+
+        if needs_tags:
+            tags = await probe_container_tags_with_ffprobe(abs_path)
+            if tags:
+                parsed["container_tags"] = tags
+    except Exception:
+        pass
     return parsed
 
 
@@ -678,7 +767,7 @@ async def get_file_info(request: Request, file_id: int) -> MediaFileInfoResponse
             status_code=AppConstants.HTTP_NOT_FOUND,
             detail=f"Media file {file_id} not found",
         )
-    raw_payload = await _enrich_raw_payload_tags(request, row)
+    raw_payload = await _enrich_raw_payload_tags(request, row, include_deep=True)
     playback_profile = (
         await asyncio.to_thread(user_settings_service.get_playback_profile)
         if user_settings_service is not None

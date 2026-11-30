@@ -70,6 +70,9 @@
   function formatAudioTrackBadge(track) {
     if (!track) return "";
     const parts = [track.codec || "Audio"];
+    if (track.object_audio) {
+      parts.push(track.object_audio);
+    }
     if (track.channel_layout) {
       parts.push(track.channel_layout);
     }
@@ -77,6 +80,22 @@
       parts.push(track.language);
     }
     return parts.join(" ");
+  }
+
+  function formatDynamicRangeBadge(dynamicRange, dvProfile) {
+    const dr = String(dynamicRange || "").trim();
+    const dv = String(dvProfile || "").trim();
+    if (dv) {
+      return `DV ${dv}`;
+    }
+    return dr;
+  }
+
+  function formatVideoProfileLevel(profile, level) {
+    const p = String(profile || "").trim();
+    const l = String(level || "").trim();
+    if (p && l) return `${p}@${l}`;
+    return p || l;
   }
 
   function audioBadgeClass(track) {
@@ -259,6 +278,8 @@
     formatBitrateBps,
     formatSampleRateHz,
     formatAudioTrackBadge,
+    formatDynamicRangeBadge,
+    formatVideoProfileLevel,
     audioBadgeClass,
     audioChipActiveClass,
     jobStatusBadgeClass,

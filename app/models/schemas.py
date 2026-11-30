@@ -70,6 +70,7 @@ class AudioTrackSummary(BaseModel):
     channels: int | None = None
     channel_layout: str | None = None
     language: str = "und"
+    object_audio: str | None = None
 
     @field_validator("language", mode="before")
     @classmethod
@@ -119,6 +120,7 @@ class MediaFileListItem(BaseModel):
     resolution: str | None = None
     video_codec: str | None = None
     video_dynamic_range: str | None = None
+    video_dv_profile: str | None = None
     audio_summary: list[AudioTrackSummary] = Field(default_factory=list)
     subtitle_count: int = 0
     container_title: str = ""
@@ -326,12 +328,24 @@ class DetailedTrackInfo(BaseModel):
     color_transfer: str | None = None
     color_matrix: str | None = None
     bit_depth: int | None = None
+    video_profile: str | None = None
+    video_level: str | None = None
+    chroma_subsampling: str | None = None
+    is_vfr: bool = False
+    dv_profile: int | None = None
+    dv_compat_id: int | None = None
+    dv_el_present: bool = False
+    dv_label: str | None = None
+    dv_detail: str | None = None
+    hdr10_plus: bool = False
     # Audio-specific
     audio_index: int | None = None
     audio_channels: int | None = None
     channel_layout: str | None = None
     audio_sampling_frequency: int | None = None
     audio_bits_per_sample: int | None = None
+    audio_profile: str | None = None
+    object_audio: str | None = None
     compatible: bool | None = None
     # Subtitle-specific
     text_subtitles: bool | None = None
@@ -344,7 +358,7 @@ class MediaDiagnosticItem(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     severity: Literal["fix", "cleanup", "info"]
-    category: Literal["audio", "metadata", "container"]
+    category: Literal["audio", "video", "metadata", "container"]
     badge: str
     title: str
     detail: str
@@ -365,6 +379,7 @@ class MediaFileInfoResponse(BaseModel):
     resolution: str | None = None
     video_codec: str | None = None
     video_dynamic_range: str | None = None
+    video_dv_profile: str | None = None
     needs_fix: bool = False
     playback_profile_label: str | None = None
     diagnostics: list[MediaDiagnosticItem] = Field(default_factory=list)

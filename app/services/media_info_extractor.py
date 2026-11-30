@@ -11,6 +11,12 @@ from app.models.schemas import (
     DetailedTrackInfo,
     MediaFileInfoResponse,
 )
+from app.services.ffprobe_parser import (
+    extract_deep_audio_entry,
+    extract_deep_video_entry,
+    format_dv_detail_label,
+    parse_rational_fps,
+)
 from app.services.probe_parser import (
     _classify_video_dynamic_range,
     _convert_duration_ns_to_us,
@@ -68,15 +74,30 @@ def _clean_str(value: Any) -> str | None:
     return text if text else None
 
 
-def _format_frame_rate(default_duration_ns: Any) -> str | None:
-    """Convert mkvmerge track `default_duration` (ns per frame) to readable fps."""
-    dur_ns = _safe_int(default_duration_ns)
-    if dur_ns is None or dur_ns <= 0:
+def _format_fps_float(fps: float | None) -> str | None:
+    """Format a positive float frame rate into readable `'24 fps'` or `'23.976 fps'` text."""
+    if fps is None or fps <= 0.0:
         return None
-    fps = _NS_PER_SEC / float(dur_ns)
     if abs(fps - round(fps)) < 0.005:
         return f"{round(fps)} fps"
     return f"{fps:.3f} fps"
+
+
+def _format_frame_rate(
+    default_duration_ns: Any,
+    *,
+    deep_video: dict[str, Any] | None = None,
+) -> str | None:
+    """Convert mkvmerge `default_duration` (ns/frame) or ffprobe FPS fallback to readable fps."""
+    dur_ns = _safe_int(default_duration_ns)
+    if dur_ns is not None and dur_ns > 0:
+        return _format_fps_float(_NS_PER_SEC / float(dur_ns))
+    if isinstance(deep_video, dict):
+        fallback_fps = parse_rational_fps(
+            deep_video.get("avg_frame_rate")
+        ) or parse_rational_fps(deep_video.get("r_frame_rate"))
+        return _format_fps_float(fallback_fps)
+    return None
 
 
 def _compute_overall_bitrate_bps(size_bytes: int, duration_us: int) -> int | None:
@@ -175,6 +196,7 @@ def extract_media_file_info(
     if not isinstance(raw_tracks, list):
         raw_tracks = []
 
+    video_counter = 0
     audio_counter = 0
     for item in raw_tracks:
         if not isinstance(item, dict):
@@ -220,13 +242,52 @@ def extract_media_file_info(
         }
 
         if track_type == "video":
+            deep_video = extract_deep_video_entry(raw_payload, video_counter)
+            video_counter += 1
+            mkv_bit_depth = _safe_int(
+                props.get("color_bits_per_channel")
+                if props.get("color_bits_per_channel") is not None
+                else props.get("colour_bits_per_channel")
+            )
+            deep_bit_depth = (
+                _safe_int(deep_video.get("bit_depth"))
+                if isinstance(deep_video, dict)
+                else None
+            )
+            dv_profile = (
+                _safe_int(deep_video.get("dv_profile"))
+                if isinstance(deep_video, dict)
+                else None
+            )
+            dv_compat_id = (
+                _safe_int(deep_video.get("dv_compat_id"))
+                if isinstance(deep_video, dict)
+                else None
+            )
+            dv_el_present = (
+                bool(deep_video.get("dv_el_present"))
+                if isinstance(deep_video, dict)
+                else False
+            )
+            dv_label = (
+                _clean_str(deep_video.get("dv_label"))
+                if isinstance(deep_video, dict)
+                else None
+            )
+            dv_detail = format_dv_detail_label(
+                dv_profile, dv_compat_id, dv_el_present
+            )
             video_tracks.append(
                 DetailedTrackInfo(
                     **common_kwargs,
                     pixel_dimensions=_clean_str(props.get("pixel_dimensions")),
                     display_dimensions=_clean_str(props.get("display_dimensions")),
-                    frame_rate=_format_frame_rate(props.get("default_duration")),
-                    dynamic_range=_classify_video_dynamic_range(raw_codec, codec_id, props),
+                    frame_rate=_format_frame_rate(
+                        props.get("default_duration"), deep_video=deep_video
+                    ),
+                    dynamic_range=_classify_video_dynamic_range(
+                        raw_codec, codec_id, props, deep_video=deep_video
+                    ),
                     color_primaries=_lookup_color_code(
                         props, ("color_primaries", "colour_primaries"), _COLOR_PRIMARIES_MAP
                     ),
@@ -240,23 +301,71 @@ def extract_media_file_info(
                         ("color_matrix_coefficients", "colour_matrix_coefficients"),
                         _COLOR_MATRIX_MAP,
                     ),
-                    bit_depth=_safe_int(
-                        props.get("color_bits_per_channel")
-                        if props.get("color_bits_per_channel") is not None
-                        else props.get("colour_bits_per_channel")
+                    bit_depth=mkv_bit_depth if mkv_bit_depth is not None else deep_bit_depth,
+                    video_profile=(
+                        _clean_str(deep_video.get("profile"))
+                        if isinstance(deep_video, dict)
+                        else None
+                    ),
+                    video_level=(
+                        _clean_str(deep_video.get("level_label"))
+                        if isinstance(deep_video, dict)
+                        else None
+                    ),
+                    chroma_subsampling=(
+                        _clean_str(deep_video.get("chroma_subsampling"))
+                        if isinstance(deep_video, dict)
+                        else None
+                    ),
+                    is_vfr=(
+                        bool(deep_video.get("is_vfr"))
+                        if isinstance(deep_video, dict)
+                        else False
+                    ),
+                    dv_profile=dv_profile,
+                    dv_compat_id=dv_compat_id,
+                    dv_el_present=dv_el_present,
+                    dv_label=dv_label,
+                    dv_detail=dv_detail,
+                    hdr10_plus=(
+                        bool(deep_video.get("hdr10_plus"))
+                        if isinstance(deep_video, dict)
+                        else False
                     ),
                 )
             )
         elif track_type == "audio":
+            deep_audio = extract_deep_audio_entry(raw_payload, audio_counter)
             channels = _safe_int(props.get("audio_channels"))
+            audio_kwargs = dict(common_kwargs)
+            if audio_kwargs.get("bitrate_bps") is None and isinstance(deep_audio, dict):
+                deep_br = _safe_int(deep_audio.get("bit_rate"))
+                if deep_br and deep_br > 0:
+                    audio_kwargs["bitrate_bps"] = deep_br
+            mkv_bits = _safe_int(props.get("audio_bits_per_sample"))
+            deep_bits = (
+                _safe_int(deep_audio.get("bits_per_raw_sample"))
+                if isinstance(deep_audio, dict)
+                else None
+            )
             audio_tracks.append(
                 DetailedTrackInfo(
-                    **common_kwargs,
+                    **audio_kwargs,
                     audio_index=audio_counter,
                     audio_channels=channels,
                     channel_layout=_format_channel_layout(channels),
                     audio_sampling_frequency=_safe_int(props.get("audio_sampling_frequency")),
-                    audio_bits_per_sample=_safe_int(props.get("audio_bits_per_sample")),
+                    audio_bits_per_sample=mkv_bits if mkv_bits is not None else deep_bits,
+                    audio_profile=(
+                        _clean_str(deep_audio.get("profile"))
+                        if isinstance(deep_audio, dict)
+                        else None
+                    ),
+                    object_audio=(
+                        _clean_str(deep_audio.get("object_audio"))
+                        if isinstance(deep_audio, dict)
+                        else None
+                    ),
                 )
             )
             audio_counter += 1
@@ -283,7 +392,8 @@ def extract_media_file_info(
         scanned_at=str(row["scanned_at"]),
         resolution=row.get("resolution") or probe.resolution,
         video_codec=row.get("video_codec") or probe.video_codec,
-        video_dynamic_range=row.get("video_dynamic_range") or probe.video_dynamic_range,
+        video_dynamic_range=probe.video_dynamic_range or row.get("video_dynamic_range"),
+        video_dv_profile=probe.video_dv_profile or row.get("video_dv_profile"),
         container=container_summary,
         video_tracks=video_tracks,
         audio_tracks=audio_tracks,

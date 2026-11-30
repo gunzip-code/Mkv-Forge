@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS media_files (
     resolution TEXT,
     video_codec TEXT,
     video_dynamic_range TEXT,
+    video_dv_profile TEXT,
     audio_summary_json TEXT NOT NULL DEFAULT '[]',
     subtitle_count INTEGER NOT NULL DEFAULT 0,
     container_title TEXT NOT NULL DEFAULT '',
@@ -150,6 +151,8 @@ class DatabaseManager:
         }
         if "video_dynamic_range" not in media_cols:
             conn.execute("ALTER TABLE media_files ADD COLUMN video_dynamic_range TEXT")
+        if "video_dv_profile" not in media_cols:
+            conn.execute("ALTER TABLE media_files ADD COLUMN video_dv_profile TEXT")
         if "scan_status" not in media_cols:
             conn.execute(
                 "ALTER TABLE media_files ADD COLUMN scan_status TEXT NOT NULL DEFAULT 'ready'"

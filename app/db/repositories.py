@@ -48,6 +48,7 @@ class MediaFileUpsert:
     raw_json: str
     scanned_at: str
     video_dynamic_range: str | None = None
+    video_dv_profile: str | None = None
     scan_status: str = AppConstants.FILE_SCAN_STATUS_READY
     has_cover_art: bool | None = None
 
@@ -94,7 +95,7 @@ class MediaFileRepository:
 
     _LIST_COLUMNS: str = """
         id, filepath, folder, filename, size_bytes, mtime, duration_us,
-        resolution, video_codec, video_dynamic_range, audio_summary_json, subtitle_count,
+        resolution, video_codec, video_dynamic_range, video_dv_profile, audio_summary_json, subtitle_count,
         container_title, has_global_tags, has_aac_51, has_ac3_eac3, has_cover_art, scan_status, scanned_at
     """
 
@@ -118,11 +119,11 @@ class MediaFileRepository:
                 """
                 INSERT INTO media_files (
                     filepath, folder, filename, size_bytes, mtime, duration_us,
-                    resolution, video_codec, video_dynamic_range, audio_summary_json,
+                    resolution, video_codec, video_dynamic_range, video_dv_profile, audio_summary_json,
                     subtitle_count, container_title, has_global_tags, has_aac_51,
                     has_ac3_eac3, has_cover_art, scan_status, raw_json, scanned_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(filepath) DO UPDATE SET
                     folder = excluded.folder,
                     filename = excluded.filename,
@@ -132,6 +133,7 @@ class MediaFileRepository:
                     resolution = excluded.resolution,
                     video_codec = excluded.video_codec,
                     video_dynamic_range = excluded.video_dynamic_range,
+                    video_dv_profile = excluded.video_dv_profile,
                     audio_summary_json = excluded.audio_summary_json,
                     subtitle_count = excluded.subtitle_count,
                     container_title = excluded.container_title,
@@ -153,6 +155,7 @@ class MediaFileRepository:
                     record.resolution,
                     record.video_codec,
                     record.video_dynamic_range,
+                    record.video_dv_profile,
                     record.audio_summary_json,
                     record.subtitle_count,
                     record.container_title,
@@ -1460,6 +1463,53 @@ class MediaFileRepository:
                 updates,
             )
         return len(updates)
+
+    def update_deep_probe_metadata(
+        self,
+        file_id: int,
+        *,
+        raw_json: str,
+        video_dynamic_range: str | None,
+        video_dv_profile: str | None,
+        audio_summary_json: str,
+        expected_mtime: float | None = None,
+        expected_size_bytes: int | None = None,
+    ) -> bool:
+        """Persist lazily computed `ffprobe_deep` metadata back onto an existing row.
+
+        When `expected_mtime` and `expected_size_bytes` are provided, applies an
+        optimistic concurrency guard so a slow lazy probe can never overwrite a
+        fresher rescan or completed remux.
+        """
+        where_clauses = ["id = ?", "scan_status = ?"]
+        params: list[Any] = [
+            raw_json,
+            video_dynamic_range,
+            video_dv_profile,
+            audio_summary_json,
+            file_id,
+            AppConstants.FILE_SCAN_STATUS_READY,
+        ]
+        if expected_mtime is not None:
+            where_clauses.append("ABS(mtime - ?) <= ?")
+            params.extend([float(expected_mtime), AppConstants.MTIME_TOLERANCE_SEC])
+        if expected_size_bytes is not None:
+            where_clauses.append("size_bytes = ?")
+            params.append(int(expected_size_bytes))
+
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                f"""
+                UPDATE media_files
+                SET raw_json = ?,
+                    video_dynamic_range = ?,
+                    video_dv_profile = ?,
+                    audio_summary_json = ?
+                WHERE {" AND ".join(where_clauses)}
+                """,
+                tuple(params),
+            )
+        return cursor.rowcount > 0
 
 
 class JobRepository:

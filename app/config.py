@@ -258,13 +258,56 @@ class AppConstants:
         "white_color_coordinates",
     )
     STATE_DYNAMIC_RANGE_CLASSIFIER_VERSION: str = "dynamic_range_classifier_version"
-    DYNAMIC_RANGE_CLASSIFIER_VERSION: str = "2"
+    DYNAMIC_RANGE_CLASSIFIER_VERSION: str = "3"
     DYNAMIC_RANGE_DV: str = "DV"
     DYNAMIC_RANGE_DV_HDR: str = "DV HDR"
+    DYNAMIC_RANGE_HDR10_PLUS: str = "HDR10+"
     DYNAMIC_RANGE_HDR10: str = "HDR10"
     DYNAMIC_RANGE_HLG: str = "HLG"
     DYNAMIC_RANGE_HDR: str = "HDR"
     DYNAMIC_RANGE_SDR: str = "SDR"
+
+    # Deep bitstream / HDR / object-audio inspection via ffprobe
+    FFPROBE_DEEP_SCHEMA_VERSION: int = 1
+    FFPROBE_DEEP_PAYLOAD_KEY: str = "ffprobe_deep"
+    FFPROBE_DEEP_STREAM_TIMEOUT_SEC: float = 5.0
+    FFPROBE_DEEP_FRAME_TIMEOUT_SEC: float = 4.0
+    FFPROBE_VFR_RATIO_THRESHOLD: float = 0.02
+    FFPROBE_VFR_MAX_SANE_NOMINAL_FPS: float = 240.0
+    FFPROBE_STANDARD_CFR_RATES: tuple[float, ...] = (
+        23.976,
+        24.0,
+        25.0,
+        29.97,
+        30.0,
+        48.0,
+        50.0,
+        59.94,
+        60.0,
+        120.0,
+    )
+    FFPROBE_STANDARD_CFR_TOLERANCE: float = 0.005
+    FFPROBE_HEVC_LEVEL_DIVISOR: int = 30
+    FFPROBE_HEVC_LEVEL_SUBDIVISOR: int = 3
+    FFPROBE_AVC_LEVEL_DIVISOR: int = 10
+    FFPROBE_AV1_LEVEL_BASE_MAJOR: int = 2
+    FFPROBE_AV1_LEVEL_SHIFT: int = 2
+    FFPROBE_AV1_LEVEL_MINOR_MASK: int = 3
+    FFPROBE_AV1_MAX_LEVEL_IDX: int = 31
+    OBJECT_AUDIO_ATMOS: str = "Atmos"
+    OBJECT_AUDIO_DTS_X: str = "DTS:X"
+    DV_PROFILE_NO_FALLBACK: int = 5
+    DV_PROFILE_BLURAY_DUAL_LAYER: int = 7
+    DV_PROFILE_CROSS_COMPATIBLE: int = 8
+    DV_COMPAT_LABELS: Mapping[int, str] = {
+        0: "None (DV only)",
+        1: "HDR10",
+        2: "SDR",
+        4: "HLG",
+        6: "HDR10",
+    }
+    DV_SUBPROFILE_COMPAT_IDS: frozenset[int] = frozenset({1, 2, 4, 6})
+    DV_HDR_COMPAT_IDS: frozenset[int] = frozenset({1, 4, 6})
 
     # Dashboard analytics lens ordering & language normalization constants
     DASHBOARD_TOP_AUDIO_LANGUAGES_LIMIT: int = 5
@@ -761,6 +804,7 @@ class AppConstants:
     DIAG_SEVERITY_CLEANUP: str = "cleanup"
     DIAG_SEVERITY_INFO: str = "info"
     DIAG_CATEGORY_AUDIO: str = "audio"
+    DIAG_CATEGORY_VIDEO: str = "video"
     DIAG_CATEGORY_METADATA: str = "metadata"
     DIAG_CATEGORY_CONTAINER: str = "container"
     DIAG_TARGET_CODEC_LABELS: Mapping[str, str] = {

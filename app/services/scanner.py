@@ -18,6 +18,10 @@ from app.db.repositories import (
     utc_now_iso,
 )
 from app.models.schemas import ScanProgressPayload
+from app.services.deep_probe_service import (
+    merge_deep_probe_into_payload,
+    probe_file_deep,
+)
 from app.services.folder_sync import FolderReconcileCache
 from app.services.probe_parser import parse_mkvmerge_json
 from app.services.processing_policy import (
@@ -210,6 +214,9 @@ async def _exec_probe_subprocess(
     return await _run_once(base_argv)
 
 
+exec_probe_subprocess = _exec_probe_subprocess
+
+
 async def probe_container_tags_with_ffprobe(
     file_path: Path,
     timeout_sec: float = 3.0,
@@ -301,8 +308,19 @@ async def run_mkvmerge_probe(
     if not isinstance(parsed, dict):
         raise ProbeError("Unexpected non-object JSON payload from mkvmerge -J")
 
+    parsed, raw_text = await enrich_probe_payload_with_deep_ffprobe(
+        file_path,
+        parsed,
+        raw_text,
+        low_io_priority=low_io_priority,
+    )
+
     global_tags = parsed.get("global_tags")
-    if isinstance(global_tags, list) and len(global_tags) > 0:
+    if (
+        isinstance(global_tags, list)
+        and len(global_tags) > 0
+        and "container_tags" not in parsed
+    ):
         container_tags = await probe_container_tags_with_ffprobe(
             file_path,
             low_io_priority=low_io_priority,
@@ -312,6 +330,29 @@ async def run_mkvmerge_probe(
             raw_text = json.dumps(parsed, separators=(",", ":"))
 
     return parsed, raw_text
+
+
+async def enrich_probe_payload_with_deep_ffprobe(
+    file_path: Path,
+    parsed_dict: dict[str, Any],
+    raw_json: str,
+    *,
+    low_io_priority: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """Enrich an `mkvmerge -J` probe dict with `ffprobe_deep` bitstream metadata.
+
+    Degrades silently to the original `(parsed_dict, raw_json)` if `ffprobe` fails,
+    times out, or encounters non-media stub files.
+    """
+    deep_payload = await probe_file_deep(
+        file_path,
+        low_io_priority=low_io_priority,
+        exec_fn=_exec_probe_subprocess,
+    )
+    updated, changed = merge_deep_probe_into_payload(parsed_dict, deep_payload)
+    if not changed:
+        return parsed_dict, raw_json
+    return updated, json.dumps(updated, separators=(",", ":"))
 
 
 class LibraryScanner:
@@ -501,6 +542,7 @@ class LibraryScanner:
             resolution=probe.resolution,
             video_codec=probe.video_codec,
             video_dynamic_range=probe.video_dynamic_range,
+            video_dv_profile=probe.video_dv_profile,
             audio_summary_json=probe.audio_summary_json,
             subtitle_count=probe.subtitle_count,
             container_title=probe.container_title,

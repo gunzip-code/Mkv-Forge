@@ -178,6 +178,54 @@ def apply_file_diagnostics(
             )
         )
 
+    # Video bitstream compatibility advisories (informational — never triggers audio Needs Fix)
+    for vtr in info.video_tracks:
+        if vtr.dv_profile == AppConstants.DV_PROFILE_NO_FALLBACK:
+            diagnostics.append(
+                MediaDiagnosticItem(
+                    severity=AppConstants.DIAG_SEVERITY_INFO,  # type: ignore[arg-type]
+                    category=AppConstants.DIAG_CATEGORY_VIDEO,  # type: ignore[arg-type]
+                    badge="DV P5",
+                    title=f"Video Track #{vtr.id} — Dolby Vision Profile 5",
+                    detail=(
+                        "Profile 5 has no HDR10 base layer — non-Dolby Vision displays "
+                        "or unsupported players may show purple or green colors."
+                    ),
+                    suggestion="Play on a Dolby Vision-capable client or use a Profile 8.1 / HDR10 release.",
+                    track_id=vtr.id,
+                )
+            )
+        elif vtr.dv_profile == AppConstants.DV_PROFILE_BLURAY_DUAL_LAYER:
+            diagnostics.append(
+                MediaDiagnosticItem(
+                    severity=AppConstants.DIAG_SEVERITY_INFO,  # type: ignore[arg-type]
+                    category=AppConstants.DIAG_CATEGORY_VIDEO,  # type: ignore[arg-type]
+                    badge="DV P7",
+                    title=f"Video Track #{vtr.id} — Dolby Vision Profile 7",
+                    detail=(
+                        "UHD Blu-ray dual-layer Dolby Vision — many streaming devices "
+                        "drop the enhancement layer or fall back to base HDR10."
+                    ),
+                    suggestion="For broad streaming compatibility, ensure your playback device supports Profile 7 or HDR10 fallback.",
+                    track_id=vtr.id,
+                )
+            )
+        if vtr.is_vfr:
+            diagnostics.append(
+                MediaDiagnosticItem(
+                    severity=AppConstants.DIAG_SEVERITY_INFO,  # type: ignore[arg-type]
+                    category=AppConstants.DIAG_CATEGORY_VIDEO,  # type: ignore[arg-type]
+                    badge="VFR",
+                    title=f"Video Track #{vtr.id} — Variable Frame Rate detected",
+                    detail=(
+                        "Frame timing varies across the video stream, which can cause "
+                        "audio or subtitle sync drift on some players."
+                    ),
+                    suggestion="Verify sync on your target playback client before editing or remuxing.",
+                    track_id=vtr.id,
+                )
+            )
+
     # MP4 container informational diagnostic
     if info.filename.lower().endswith(AppConstants.EXT_MP4):
         diagnostics.append(

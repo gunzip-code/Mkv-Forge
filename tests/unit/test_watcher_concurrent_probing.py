@@ -310,6 +310,7 @@ class TestGuardrail3SafeIoniceFallback:
         import app.services.scanner as scanner_mod
 
         monkeypatch.setattr(scanner_mod, "_ionice_probe_disabled", False)
+        monkeypatch.setattr(scanner_mod, "probe_file_deep", AsyncMock(return_value=None))
 
     async def test_low_io_wraps_with_ionice_when_available(self, tmp_path: Path) -> None:
         sample = tmp_path / "sample.mkv"

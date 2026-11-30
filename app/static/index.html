@@ -47,7 +47,7 @@
   <script defer src="/static/js/constants.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
-  <script defer src="/static/js/formatters.js?v=0.1.0-p18.18"></script>
+  <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/api.js?v=0.1.0-p19.4"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
@@ -1827,7 +1827,8 @@
                       <span x-show="userSettings.show_video_details && file.video_codec" class="ui-tag font-mono"
                         :title="Fmt.videoCodecTooltip(file.video_codec)" x-text="file.video_codec"></span>
                       <span x-show="userSettings.show_video_details && file.video_dynamic_range"
-                        class="ui-tag font-mono" x-text="file.video_dynamic_range"></span>
+                        class="ui-tag font-mono"
+                        x-text="Fmt.formatDynamicRangeBadge(file.video_dynamic_range, file.video_dv_profile)"></span>
                       <template x-for="(aud, idx) in file.audio_summary" :key="idx">
                         <span class="ui-tag font-mono" x-text="Fmt.formatAudioTrackBadge(aud)"></span>
                       </template>
@@ -1933,7 +1934,8 @@
                             <span x-show="userSettings.show_video_details && file.video_codec" class="ui-tag font-mono"
                               :title="Fmt.videoCodecTooltip(file.video_codec)" x-text="file.video_codec"></span>
                             <span x-show="userSettings.show_video_details && file.video_dynamic_range"
-                              class="ui-tag font-mono" x-text="file.video_dynamic_range"></span>
+                              class="ui-tag font-mono"
+                              x-text="Fmt.formatDynamicRangeBadge(file.video_dynamic_range, file.video_dv_profile)"></span>
                             <template x-for="(aud, idx) in file.audio_summary" :key="idx">
                               <span class="ui-tag font-mono" x-text="Fmt.formatAudioTrackBadge(aud)"></span>
                             </template>
@@ -6875,8 +6877,8 @@
                     x-text="infoModal.data.resolution"></span>
                   <span x-show="infoModal.data.video_codec" class="ui-tag font-mono"
                     x-text="infoModal.data.video_codec"></span>
-                  <span x-show="infoModal.data.video_dynamic_range" class="ui-tag font-mono"
-                    x-text="infoModal.data.video_dynamic_range"></span>
+                  <span x-show="infoModal.data.video_dynamic_range || infoModal.data.video_dv_profile" class="ui-tag font-mono"
+                    x-text="Fmt.formatDynamicRangeBadge(infoModal.data.video_dynamic_range, infoModal.data.video_dv_profile)"></span>
                   <span class="ui-tag ui-num font-mono" x-text="`${infoModal.data.video_tracks.length} Video`"></span>
                   <span class="ui-tag ui-num font-mono" x-text="`${infoModal.data.audio_tracks.length} Audio`"></span>
                   <span class="ui-tag ui-num font-mono"
@@ -7014,7 +7016,10 @@
                             <span class="font-mono font-semibold text-ink-primary" x-text="`Track #${tr.id}`"></span>
                             <span class="ui-tag font-mono" x-text="tr.codec"></span>
                             <span x-show="tr.codec_id" class="font-mono text-ink-muted" x-text="tr.codec_id"></span>
-                            <span x-show="tr.dynamic_range" class="ui-tag font-mono" x-text="tr.dynamic_range"></span>
+                            <span x-show="tr.dynamic_range || tr.dv_label" class="ui-tag font-mono"
+                              x-text="Fmt.formatDynamicRangeBadge(tr.dynamic_range, tr.dv_label)"></span>
+                            <span x-show="tr.hdr10_plus && tr.dynamic_range !== 'HDR10+'" class="ui-tag font-mono">HDR10+</span>
+                            <span x-show="tr.is_vfr" class="ui-status ui-status-info font-mono">VFR</span>
                           </div>
                           <div class="flex flex-wrap items-center gap-1">
                             <span x-show="tr.default_track" class="ui-status ui-status-ok">Default</span>
@@ -7025,11 +7030,15 @@
                         <p x-show="tr.track_name" class="break-words text-ink-secondary"
                           x-text="`Title: ${tr.track_name}`"></p>
                         <div class="ui-num flex flex-wrap gap-x-4 gap-y-1 font-mono text-ink-muted">
+                          <span x-show="tr.video_profile || tr.video_level"
+                            x-text="`Profile: ${Fmt.formatVideoProfileLevel(tr.video_profile, tr.video_level)}`"></span>
+                          <span x-show="tr.dv_detail" x-text="`DV: ${tr.dv_detail}`"></span>
                           <span x-show="tr.pixel_dimensions" x-text="`Pixels: ${tr.pixel_dimensions}`"></span>
                           <span x-show="tr.display_dimensions && tr.display_dimensions !== tr.pixel_dimensions"
                             x-text="`Display: ${tr.display_dimensions}`"></span>
-                          <span x-show="tr.frame_rate" x-text="`FPS: ${tr.frame_rate}`"></span>
+                          <span x-show="tr.frame_rate" x-text="tr.is_vfr ? `FPS: ${tr.frame_rate} (VFR)` : `FPS: ${tr.frame_rate}`"></span>
                           <span x-show="tr.bit_depth" x-text="`Depth: ${tr.bit_depth}-bit`"></span>
+                          <span x-show="tr.chroma_subsampling" x-text="`Chroma: ${tr.chroma_subsampling}`"></span>
                           <span x-show="tr.bitrate_bps"
                             x-text="`Bitrate: ${Fmt.formatBitrateBps(tr.bitrate_bps)}`"></span>
                           <span x-text="`Lang: ${tr.language_ietf || tr.language}`"></span>
@@ -7058,6 +7067,7 @@
                             <span x-show="tr.audio_index !== null" class="font-mono text-ink-muted"
                               x-text="`(Audio #${tr.audio_index})`"></span>
                             <span class="ui-tag font-mono" x-text="tr.codec"></span>
+                            <span x-show="tr.object_audio" class="ui-status ui-status-info font-mono" x-text="tr.object_audio"></span>
                             <span x-show="tr.channel_layout" class="ui-tag font-mono" x-text="tr.channel_layout"></span>
                             <span x-show="tr.codec_id" class="font-mono text-ink-muted" x-text="tr.codec_id"></span>
                           </div>
@@ -7076,6 +7086,7 @@
                           x-text="`Title: ${tr.track_name}`"></p>
                         <div class="ui-num flex flex-wrap gap-x-4 gap-y-1 font-mono text-ink-muted">
                           <span x-text="`Lang: ${tr.language_ietf || tr.language}`"></span>
+                          <span x-show="tr.audio_profile" class="break-words" x-text="`Profile: ${tr.audio_profile}`"></span>
                           <span x-show="tr.audio_channels" x-text="`Channels: ${tr.audio_channels}`"></span>
                           <span x-show="tr.audio_sampling_frequency"
                             x-text="`Sample Rate: ${Fmt.formatSampleRateHz(tr.audio_sampling_frequency)}`"></span>

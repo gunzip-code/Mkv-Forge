@@ -10,8 +10,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from app.config import AppConstants, Settings
 from app.db.connection import DatabaseManager
@@ -22,7 +22,6 @@ from app.db.repositories import (
     MediaFileUpsert,
     utc_now_iso,
 )
-from app.main import create_app
 from app.models.schemas import JobConfig
 from app.services.file_diagnostics import apply_file_diagnostics
 from app.services.job_summary import summarize_job_changes
@@ -652,41 +651,27 @@ class TestVerifyWorkerAndApiEndToEnd:
         assert updated_media["verify_status"] == "corrupt"
         assert updated_media["verify_error_count"] == 2
 
-    def test_verify_api_endpoint_validation_batch_enqueue_and_ui_landmarks(
-        self, tmp_path: Path
+    async def test_verify_api_endpoint_validation_batch_enqueue_and_ui_landmarks(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
     ) -> None:
-        storage = tmp_path / "storage"
-        data_dir = tmp_path / "data"
-        storage.mkdir()
-        data_dir.mkdir()
+        storage = test_settings.storage_dir
         f1 = storage / "One.mkv"
         f2 = storage / "Two.mkv"
         f1.write_bytes(b"one")
         f2.write_bytes(b"two")
 
-        settings = Settings(
-            storage_dir=storage,
-            data_dir=data_dir,
-            static_dir=Path(__file__).resolve().parents[2] / "app" / "static",
-            health_timeout_sec=5.0,
-            scan_timeout_sec=5.0,
-            log_level="WARNING",
-            watch_mode="off",
-        )
-        app = create_app(settings)
-
-        with (
-            patch(
-                "app.services.job_worker.execute_file_verify",
-                AsyncMock(
-                    return_value=type(
-                        "Res", (), {"output_rel_filepath": None, "warnings": []}
-                    )()
-                ),
+        with patch(
+            "app.services.job_worker.execute_file_verify",
+            AsyncMock(
+                return_value=type(
+                    "Res", (), {"output_rel_filepath": None, "warnings": []}
+                )()
             ),
-            TestClient(app) as client,
         ):
-            repo: MediaFileRepository = app.state.media_repo
+            repo: MediaFileRepository = api_app.state.media_repo
             id1 = repo.upsert(_sample_upsert("One.mkv", mtime=10.0, size_bytes=3))
             id2 = repo.upsert(_sample_upsert("Two.mkv", mtime=11.0, size_bytes=3))
             scan_id, _ = repo.upsert_scanning_placeholder(
@@ -698,15 +683,19 @@ class TestVerifyWorkerAndApiEndToEnd:
             )
 
             # 404 on unknown file
-            r404 = client.post("/api/files/verify", json={"file_ids": [99999], "mode": "quick"})
+            r404 = await api_client.post(
+                "/api/files/verify", json={"file_ids": [99999], "mode": "quick"}
+            )
             assert r404.status_code == 404
 
             # 409 on scanning file
-            r409 = client.post("/api/files/verify", json={"file_ids": [scan_id], "mode": "deep"})
+            r409 = await api_client.post(
+                "/api/files/verify", json={"file_ids": [scan_id], "mode": "deep"}
+            )
             assert r409.status_code == 409
 
             # 202 multi-file batch enqueue in media lane
-            r202 = client.post(
+            r202 = await api_client.post(
                 "/api/files/verify",
                 json={"file_ids": [id1, id2], "mode": "deep"},
             )

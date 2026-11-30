@@ -7,29 +7,11 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from fastapi.testclient import TestClient
+import httpx
 
 from app.config import Settings
 from app.db.repositories import MediaFileUpsert, utc_now_iso
-from app.main import create_app
 from app.models.schemas import BatchRuleSpec
-
-
-def _make_settings(tmp_path: Path) -> Settings:
-    storage_dir = tmp_path / "storage"
-    data_dir = tmp_path / "data"
-    static_dir = Path(__file__).resolve().parents[2] / "app" / "static"
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return Settings(
-        storage_dir=storage_dir,
-        data_dir=data_dir,
-        static_dir=static_dir,
-        health_timeout_sec=5.0,
-        scan_timeout_sec=10.0,
-        log_level="INFO",
-        watch_mode="off",
-    )
 
 
 def _seed_episode(
@@ -114,310 +96,302 @@ def _seed_episode(
 class TestBatchAndTemplatesApi:
     """End-to-end REST tests for `/api/templates`, `/api/jobs/batch/preview`, and `/api/jobs/batch`."""
 
-    def test_templates_crud_lifecycle(self, tmp_path: Path) -> None:
-        settings = _make_settings(tmp_path)
-        app = create_app(settings)
-        with TestClient(app) as client:
-            # 1. GET /api/templates returns empty list initially (no hardcoded built-in defaults)
-            res = client.get("/api/templates")
-            assert res.status_code == 200
-            body = res.json()
-            assert body["templates"] == []
-
-            # 2. POST /api/templates creates a custom saved template
-            rule = BatchRuleSpec().model_dump()
-            create_res = client.post(
-                "/api/templates",
-                json={
-                    "name": "Anime Season Cleanup",
-                    "description": "EAC3 5.1 + clean track names",
-                    "rule": rule,
-                },
-            )
-            assert create_res.status_code == 201
-            created = create_res.json()
-            assert created["is_builtin"] is False
-            assert created["name"] == "Anime Season Cleanup"
-            tid = created["template_id"]
-            assert isinstance(tid, int)
-
-            # Duplicate name returns 409 Conflict
-            dup_res = client.post(
-                "/api/templates",
-                json={"name": "Anime Season Cleanup", "description": "dup", "rule": rule},
-            )
-            assert dup_res.status_code == 409
-
-            # 3. PUT /api/templates/{id} updates the template
-            upd_res = client.put(
-                f"/api/templates/{tid}",
-                json={
-                    "name": "Anime Season v2",
-                    "description": "Updated description",
-                    "rule": rule,
-                },
-            )
-            assert upd_res.status_code == 200
-            assert upd_res.json()["name"] == "Anime Season v2"
-
-            # 4. DELETE /api/templates/{id} removes it
-            del_res = client.delete(f"/api/templates/{tid}")
-            assert del_res.status_code == 200
-            assert del_res.json()["deleted"] is True
-
-            # Deleting again returns 404
-            assert client.delete(f"/api/templates/{tid}").status_code == 404
-
-    def test_batch_preview_and_enqueue_mixed_season_with_active_job_guard(
-        self, tmp_path: Path
+    async def test_templates_crud_lifecycle(
+        self, api_client: httpx.AsyncClient
     ) -> None:
-        settings = _make_settings(tmp_path)
-        app = create_app(settings)
-        with TestClient(app) as client:
-            # Stop background worker loop so queued jobs stay in 'queued' status for deterministic inspection
-            app.state.job_worker._stop_event.set()
+        # 1. GET /api/templates returns empty list initially (no hardcoded built-in defaults)
+        res = await api_client.get("/api/templates")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["templates"] == []
 
-            id1 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Season 1/S01E01.mkv",
-                folder="/Season 1",
-                filename="S01E01.mkv",
-                audio_codec="AAC",
-                audio_channels=6,
-                container_title="Show.S01E01.WEB-DL",
-            )
-            id2 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Season 1/S01E02.mkv",
-                folder="/Season 1",
-                filename="S01E02.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                container_title="Show.S01E02.WEB-DL",
-            )
-            id3 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Season 1/S01E03.mkv",
-                folder="/Season 1",
-                filename="S01E03.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                container_title="",
-            )
-            id4 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Season 1/S01E04.mkv",
-                folder="/Season 1",
-                filename="S01E04.mkv",
-                audio_codec="AAC",
-                audio_channels=6,
-                container_title="Already.Queued",
-            )
+        # 2. POST /api/templates creates a custom saved template
+        rule = BatchRuleSpec().model_dump()
+        create_res = await api_client.post(
+            "/api/templates",
+            json={
+                "name": "Anime Season Cleanup",
+                "description": "EAC3 5.1 + clean track names",
+                "rule": rule,
+            },
+        )
+        assert create_res.status_code == 201
+        created = create_res.json()
+        assert created["is_builtin"] is False
+        assert created["name"] == "Anime Season Cleanup"
+        tid = created["template_id"]
+        assert isinstance(tid, int)
 
-            # Put Episode 4 into the job queue first to verify Guardrail #3
-            app.state.job_repo.create_job(
-                job_id="existing-job-4",
-                filepath="Season 1/S01E04.mkv",
-                config_json="{}",
-            )
+        # Duplicate name returns 409 Conflict
+        dup_res = await api_client.post(
+            "/api/templates",
+            json={"name": "Anime Season Cleanup", "description": "dup", "rule": rule},
+        )
+        assert dup_res.status_code == 409
 
-            # Preview by folder scope (Guardrail #4)
-            prev_res = client.post(
-                "/api/jobs/batch/preview",
-                json={
-                    "folder": "/Season 1",
-                    "include_subfolders": False,
-                    "rule": {},
-                },
-            )
-            assert prev_res.status_code == 200
-            preview = prev_res.json()
-            assert preview["inventory"]["total_files"] == 4
-            assert preview["inventory"]["aac_51_count"] == 2
-            assert preview["inventory"]["dolby_count"] == 2
-            assert preview["enqueue_count"] == 2
-            assert preview["transcode_count"] == 1  # E01
-            assert preview["remux_only_count"] == 1  # E02
-            assert preview["skip_compliant_count"] == 1  # E03
-            assert preview["skip_active_job_count"] == 1  # E04
-            assert preview["disk_space_ok"] is True
+        # 3. PUT /api/templates/{id} updates the template
+        upd_res = await api_client.put(
+            f"/api/templates/{tid}",
+            json={
+                "name": "Anime Season v2",
+                "description": "Updated description",
+                "rule": rule,
+            },
+        )
+        assert upd_res.status_code == 200
+        assert upd_res.json()["name"] == "Anime Season v2"
 
-            # Enqueue the batch for all 4 file IDs -> only E01 and E02 should be enqueued
-            enq_res = client.post(
-                "/api/jobs/batch",
-                json={
-                    "file_ids": [id1, id2, id3, id4],
-                    "rule": {},
-                },
-            )
-            assert enq_res.status_code == 202
-            enq = enq_res.json()
-            assert enq["batch_id"].startswith("batch_")
-            assert enq["enqueued_count"] == 2
-            assert enq["skipped_count"] == 2
-            enqueued_paths = [j["filepath"] for j in enq["enqueued_jobs"]]
-            assert enqueued_paths == ["Season 1/S01E01.mkv", "Season 1/S01E02.mkv"]
-            assert all(j["batch_id"] == enq["batch_id"] for j in enq["enqueued_jobs"])
+        # 4. DELETE /api/templates/{id} removes it
+        del_res = await api_client.delete(f"/api/templates/{tid}")
+        assert del_res.status_code == 200
+        assert del_res.json()["deleted"] is True
 
-    def test_batch_preview_and_enqueue_honor_file_overrides_and_majority_lang(
-        self, tmp_path: Path
+        # Deleting again returns 404
+        assert (await api_client.delete(f"/api/templates/{tid}")).status_code == 404
+
+    async def test_batch_preview_and_enqueue_mixed_season_with_active_job_guard(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
     ) -> None:
-        settings = _make_settings(tmp_path)
-        app = create_app(settings)
-        with TestClient(app) as client:
-            app.state.job_worker._stop_event.set()
+        id1 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Season 1/S01E01.mkv",
+            folder="/Season 1",
+            filename="S01E01.mkv",
+            audio_codec="AAC",
+            audio_channels=6,
+            container_title="Show.S01E01.WEB-DL",
+        )
+        id2 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Season 1/S01E02.mkv",
+            folder="/Season 1",
+            filename="S01E02.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            container_title="Show.S01E02.WEB-DL",
+        )
+        id3 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Season 1/S01E03.mkv",
+            folder="/Season 1",
+            filename="S01E03.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            container_title="",
+        )
+        id4 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Season 1/S01E04.mkv",
+            folder="/Season 1",
+            filename="S01E04.mkv",
+            audio_codec="AAC",
+            audio_channels=6,
+            container_title="Already.Queued",
+        )
 
-            id1 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Anime/E01.mkv",
-                folder="/Anime",
-                filename="E01.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                audio_lang="jpn",
-                container_title="",
-            )
-            id2 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Anime/E02.mkv",
-                folder="/Anime",
-                filename="E02.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                audio_lang="jpn",
-                container_title="",
-            )
-            id3 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Anime/E03.mkv",
-                folder="/Anime",
-                filename="E03.mkv",
-                audio_codec="AAC",
-                audio_channels=6,
-                audio_lang="und",
-                container_title="Messy.Release",
-            )
+        # Put Episode 4 into the job queue first to verify Guardrail #3
+        api_app.state.job_repo.create_job(
+            job_id="existing-job-4",
+            filepath="Season 1/S01E04.mkv",
+            config_json="{}",
+        )
 
-            # 1. Preview detects majority audio language = 'jpn' and returns selectable chips on compliant E01/E02
-            prev = client.post(
-                "/api/jobs/batch/preview",
-                json={"file_ids": [id1, id2, id3], "rule": {}},
-            )
-            assert prev.status_code == 200
-            body = prev.json()
-            assert body["inventory"]["detected_majority_audio_language"] == "jpn"
-            items_by_id = {it["file_id"]: it for it in body["items"]}
-            assert items_by_id[id1]["action"] == "skip_already_compliant"
-            assert any(c["chip_id"] == "audio_track:1" for c in items_by_id[id1]["chips"])
-            assert any(c["chip_id"] == "tag:smart_fill" for c in items_by_id[id1]["chips"])
+        # Preview by folder scope (Guardrail #4)
+        prev_res = await api_client.post(
+            "/api/jobs/batch/preview",
+            json={
+                "folder": "/Season 1",
+                "include_subfolders": False,
+                "rule": {},
+            },
+        )
+        assert prev_res.status_code == 200
+        preview = prev_res.json()
+        assert preview["inventory"]["total_files"] == 4
+        assert preview["inventory"]["aac_51_count"] == 2
+        assert preview["inventory"]["dolby_count"] == 2
+        assert preview["enqueue_count"] == 2
+        assert preview["transcode_count"] == 1  # E01
+        assert preview["remux_only_count"] == 1  # E02
+        assert preview["skip_compliant_count"] == 1  # E03
+        assert preview["skip_active_job_count"] == 1  # E04
+        assert preview["disk_space_ok"] is True
 
-            # 2. Override E01 (opt-in smart_fill_track_names) & E03 (opt-out audio conversion)
-            overrides = {
-                str(id1): {"smart_fill_track_names": True},
-                str(id3): {"audio_convert_enabled": False},
-            }
-            prev2 = client.post(
-                "/api/jobs/batch/preview",
-                json={"file_ids": [id1, id2, id3], "rule": {}, "file_overrides": overrides},
-            )
-            assert prev2.status_code == 200
-            body2 = prev2.json()
-            assert body2["enqueue_count"] == 2
-            assert body2["transcode_count"] == 0
-            assert body2["remux_only_count"] == 2
+        # Enqueue the batch for all 4 file IDs -> only E01 and E02 should be enqueued
+        enq_res = await api_client.post(
+            "/api/jobs/batch",
+            json={
+                "file_ids": [id1, id2, id3, id4],
+                "rule": {},
+            },
+        )
+        assert enq_res.status_code == 202
+        enq = enq_res.json()
+        assert enq["batch_id"].startswith("batch_")
+        assert enq["enqueued_count"] == 2
+        assert enq["skipped_count"] == 2
+        enqueued_paths = [j["filepath"] for j in enq["enqueued_jobs"]]
+        assert enqueued_paths == ["Season 1/S01E01.mkv", "Season 1/S01E02.mkv"]
+        assert all(j["batch_id"] == enq["batch_id"] for j in enq["enqueued_jobs"])
 
-            # 3. Enqueue with same file_overrides -> stored JobConfig reflects both overrides accurately
-            enq = client.post(
-                "/api/jobs/batch",
-                json={"file_ids": [id1, id3], "rule": {}, "file_overrides": overrides},
-            )
-            assert enq.status_code == 202
-            enq_body = enq.json()
-            assert enq_body["enqueued_count"] == 2
-            jobs_by_path = {
-                j["filepath"]: app.state.job_repo.get_by_id(j["id"])
-                for j in enq_body["enqueued_jobs"]
-            }
-            e3_cfg = json.loads(jobs_by_path["Anime/E03.mkv"]["config_json"])
-            assert e3_cfg["audio_conversion"]["enabled"] is False
-            assert e3_cfg["container"]["title"] == ""
-
-    def test_batch_rename_save_as_and_409_collision_enforcement(
-        self, tmp_path: Path
+    async def test_batch_preview_and_enqueue_honor_file_overrides_and_majority_lang(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
     ) -> None:
-        settings = _make_settings(tmp_path)
-        app = create_app(settings)
-        with TestClient(app) as client:
-            app.state.job_worker._stop_event.set()
+        id1 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Anime/E01.mkv",
+            folder="/Anime",
+            filename="E01.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            audio_lang="jpn",
+            container_title="",
+        )
+        id2 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Anime/E02.mkv",
+            folder="/Anime",
+            filename="E02.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            audio_lang="jpn",
+            container_title="",
+        )
+        id3 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Anime/E03.mkv",
+            folder="/Anime",
+            filename="E03.mkv",
+            audio_codec="AAC",
+            audio_channels=6,
+            audio_lang="und",
+            container_title="Messy.Release",
+        )
 
-            id10 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Show/Ep10.mkv",
-                folder="/Show",
-                filename="Ep10.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                container_title="",
-            )
-            id2 = _seed_episode(
-                app,
-                settings.storage_dir,
-                rel_filepath="Show/Ep2.mkv",
-                folder="/Show",
-                filename="Ep2.mkv",
-                audio_codec="E-AC-3",
-                audio_channels=6,
-                container_title="",
-            )
+        # 1. Preview detects majority audio language = 'jpn' and returns selectable chips on compliant E01/E02
+        prev = await api_client.post(
+            "/api/jobs/batch/preview",
+            json={"file_ids": [id1, id2, id3], "rule": {}},
+        )
+        assert prev.status_code == 200
+        body = prev.json()
+        assert body["inventory"]["detected_majority_audio_language"] == "jpn"
+        items_by_id = {it["file_id"]: it for it in body["items"]}
+        assert items_by_id[id1]["action"] == "skip_already_compliant"
+        assert any(c["chip_id"] == "audio_track:1" for c in items_by_id[id1]["chips"])
+        assert any(c["chip_id"] == "tag:smart_fill" for c in items_by_id[id1]["chips"])
 
-            # Guardrail #3: Intra-batch duplicate target returns 409 Conflict on enqueue!
-            dup_payload = {
-                "file_ids": [id10, id2],
-                "rule": {"audio": {"enabled": False}, "output_mode": "save_as", "destination_folder": "/Out"},
-                "file_overrides": {
-                    str(id10): {"output_filename": "Same.mkv"},
-                    str(id2): {"output_filename": "Same.mkv"},
-                },
-            }
-            prev_dup = client.post("/api/jobs/batch/preview", json=dup_payload)
-            assert prev_dup.status_code == 200
-            assert prev_dup.json()["collision_count"] == 2
+        # 2. Override E01 (opt-in smart_fill_track_names) & E03 (opt-out audio conversion)
+        overrides = {
+            str(id1): {"smart_fill_track_names": True},
+            str(id3): {"audio_convert_enabled": False},
+        }
+        prev2 = await api_client.post(
+            "/api/jobs/batch/preview",
+            json={"file_ids": [id1, id2, id3], "rule": {}, "file_overrides": overrides},
+        )
+        assert prev2.status_code == 200
+        body2 = prev2.json()
+        assert body2["enqueue_count"] == 2
+        assert body2["transcode_count"] == 0
+        assert body2["remux_only_count"] == 2
 
-            enq_dup = client.post("/api/jobs/batch", json=dup_payload)
-            assert enq_dup.status_code == 409
-            assert "collisions" in enq_dup.json()["detail"].lower()
+        # 3. Enqueue with same file_overrides -> stored JobConfig reflects both overrides accurately
+        enq = await api_client.post(
+            "/api/jobs/batch",
+            json={"file_ids": [id1, id3], "rule": {}, "file_overrides": overrides},
+        )
+        assert enq.status_code == 202
+        enq_body = enq.json()
+        assert enq_body["enqueued_count"] == 2
+        jobs_by_path = {
+            j["filepath"]: api_app.state.job_repo.get_by_id(j["id"])
+            for j in enq_body["enqueued_jobs"]
+        }
+        e3_cfg = json.loads(jobs_by_path["Anime/E03.mkv"]["config_json"])
+        assert e3_cfg["audio_conversion"]["enabled"] is False
+        assert e3_cfg["container"]["title"] == ""
 
-            # Valid batch rename with Replace Original -> atomic save_as + delete_original=True in natural order!
-            ok_payload = {
-                "file_ids": [id10, id2],
-                "rule": {
-                    "audio": {"enabled": False},
-                    "rename": {"enabled": True, "pattern": "Clean_S1_", "start_number": 1},
-                    "output_mode": "replace",
-                },
-            }
-            enq_ok = client.post("/api/jobs/batch", json=ok_payload)
-            assert enq_ok.status_code == 202
-            enq_body = enq_ok.json()
-            assert enq_body["enqueued_count"] == 2
-            # Natural sort order: Ep2 before Ep10!
-            assert [j["filepath"] for j in enq_body["enqueued_jobs"]] == [
-                "Show/Ep2.mkv",
-                "Show/Ep10.mkv",
-            ]
-            ep2_row = app.state.job_repo.get_by_id(enq_body["enqueued_jobs"][0]["id"])
-            ep2_cfg = json.loads(ep2_row["config_json"])
-            assert ep2_cfg["output_mode"] == "save_as"
-            assert ep2_cfg["output_path"] == "Show/Clean_S1_02.mkv"
-            assert ep2_cfg["delete_original"] is True
+    async def test_batch_rename_save_as_and_409_collision_enforcement(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
+    ) -> None:
+        id10 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Show/Ep10.mkv",
+            folder="/Show",
+            filename="Ep10.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            container_title="",
+        )
+        id2 = _seed_episode(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="Show/Ep2.mkv",
+            folder="/Show",
+            filename="Ep2.mkv",
+            audio_codec="E-AC-3",
+            audio_channels=6,
+            container_title="",
+        )
+
+        # Guardrail #3: Intra-batch duplicate target returns 409 Conflict on enqueue!
+        dup_payload = {
+            "file_ids": [id10, id2],
+            "rule": {"audio": {"enabled": False}, "output_mode": "save_as", "destination_folder": "/Out"},
+            "file_overrides": {
+                str(id10): {"output_filename": "Same.mkv"},
+                str(id2): {"output_filename": "Same.mkv"},
+            },
+        }
+        prev_dup = await api_client.post("/api/jobs/batch/preview", json=dup_payload)
+        assert prev_dup.status_code == 200
+        assert prev_dup.json()["collision_count"] == 2
+
+        enq_dup = await api_client.post("/api/jobs/batch", json=dup_payload)
+        assert enq_dup.status_code == 409
+        assert "collisions" in enq_dup.json()["detail"].lower()
+
+        # Valid batch rename with Replace Original -> atomic save_as + delete_original=True in natural order!
+        ok_payload = {
+            "file_ids": [id10, id2],
+            "rule": {
+                "audio": {"enabled": False},
+                "rename": {"enabled": True, "pattern": "Clean_S1_", "start_number": 1},
+                "output_mode": "replace",
+            },
+        }
+        enq_ok = await api_client.post("/api/jobs/batch", json=ok_payload)
+        assert enq_ok.status_code == 202
+        enq_body = enq_ok.json()
+        assert enq_body["enqueued_count"] == 2
+        # Natural sort order: Ep2 before Ep10!
+        assert [j["filepath"] for j in enq_body["enqueued_jobs"]] == [
+            "Show/Ep2.mkv",
+            "Show/Ep10.mkv",
+        ]
+        ep2_row = api_app.state.job_repo.get_by_id(enq_body["enqueued_jobs"][0]["id"])
+        ep2_cfg = json.loads(ep2_row["config_json"])
+        assert ep2_cfg["output_mode"] == "save_as"
+        assert ep2_cfg["output_path"] == "Show/Clean_S1_02.mkv"
+        assert ep2_cfg["delete_original"] is True
 
     def test_frontend_batch_studio_node_vm_guardrails(self) -> None:
         js_dir = Path(__file__).resolve().parents[2] / "app" / "static" / "js"

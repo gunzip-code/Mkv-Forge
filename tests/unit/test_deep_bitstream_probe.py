@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from app.config import AppConstants, Settings
 from app.db.connection import DatabaseManager
@@ -21,7 +21,6 @@ from app.db.repositories import (
     MediaFileUpsert,
     utc_now_iso,
 )
-from app.main import create_app
 from app.services.deep_probe_service import (
     _default_exec_probe,
     build_ffprobe_hdr10_plus_frame_argv,
@@ -678,26 +677,14 @@ class TestDeepBitstreamIntegrationAndDiagnostics:
             cols = {row["name"] for row in c.execute("PRAGMA table_info(media_files)").fetchall()}
         assert "video_dv_profile" in cols
 
-    def test_lazy_file_info_backfill_persists_to_sqlite_and_avoids_reprobe(
-        self, tmp_path: Path
+    async def test_lazy_file_info_backfill_persists_to_sqlite_and_avoids_reprobe(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
     ) -> None:
-        storage = tmp_path / "storage"
-        data_dir = tmp_path / "data"
-        storage.mkdir()
-        data_dir.mkdir()
-        mkv_file = storage / "Dune.mkv"
+        mkv_file = test_settings.storage_dir / "Dune.mkv"
         mkv_file.write_bytes(b"fake-mkv-content")
-
-        settings = Settings(
-            storage_dir=storage,
-            data_dir=data_dir,
-            static_dir=Path(__file__).resolve().parents[2] / "app" / "static",
-            health_timeout_sec=5.0,
-            scan_timeout_sec=5.0,
-            log_level="WARNING",
-            watch_mode=AppConstants.WATCH_MODE_OFF,
-        )
-        app = create_app(settings)
 
         deep_payload = parse_ffprobe_deep_payload(
             _sample_ffprobe_uhd_stream_data(
@@ -708,73 +695,72 @@ class TestDeepBitstreamIntegrationAndDiagnostics:
         )
         mock_probe = AsyncMock(return_value=deep_payload)
 
-        with TestClient(app) as client:
-            repo: MediaFileRepository = app.state.media_repo
-            legacy_raw = _sample_mkvmerge_payload(
-                audio_tracks=[
-                    {
-                        "id": 1,
-                        "type": "audio",
-                        "codec": "TrueHD",
-                        "properties": {
-                            "codec_id": "A_TRUEHD",
-                            "audio_channels": 8,
-                            "audio_sampling_frequency": 48000,
-                            "language": "eng",
-                            "default_track": True,
-                        },
-                    }
-                ]
+        repo: MediaFileRepository = api_app.state.media_repo
+        legacy_raw = _sample_mkvmerge_payload(
+            audio_tracks=[
+                {
+                    "id": 1,
+                    "type": "audio",
+                    "codec": "TrueHD",
+                    "properties": {
+                        "codec_id": "A_TRUEHD",
+                        "audio_channels": 8,
+                        "audio_sampling_frequency": 48000,
+                        "language": "eng",
+                        "default_track": True,
+                    },
+                }
+            ]
+        )
+        file_id = repo.upsert(
+            MediaFileUpsert(
+                filepath="Dune.mkv",
+                folder="/",
+                filename="Dune.mkv",
+                size_bytes=1024,
+                mtime=1000.0,
+                duration_us=5_400_000_000,
+                resolution="2160p",
+                video_codec="HEVC",
+                video_dynamic_range="HDR10",
+                video_dv_profile=None,
+                audio_summary_json=json.dumps(
+                    [{"codec": "TrueHD", "channels": 8, "channel_layout": "7.1", "language": "eng"}]
+                ),
+                subtitle_count=0,
+                container_title="",
+                has_global_tags=False,
+                has_aac_51=False,
+                has_ac3_eac3=False,
+                raw_json=json.dumps(legacy_raw),
+                scanned_at=utc_now_iso(),
             )
-            file_id = repo.upsert(
-                MediaFileUpsert(
-                    filepath="Dune.mkv",
-                    folder="/",
-                    filename="Dune.mkv",
-                    size_bytes=1024,
-                    mtime=1000.0,
-                    duration_us=5_400_000_000,
-                    resolution="2160p",
-                    video_codec="HEVC",
-                    video_dynamic_range="HDR10",
-                    video_dv_profile=None,
-                    audio_summary_json=json.dumps(
-                        [{"codec": "TrueHD", "channels": 8, "channel_layout": "7.1", "language": "eng"}]
-                    ),
-                    subtitle_count=0,
-                    container_title="",
-                    has_global_tags=False,
-                    has_aac_51=False,
-                    has_ac3_eac3=False,
-                    raw_json=json.dumps(legacy_raw),
-                    scanned_at=utc_now_iso(),
-                )
-            )
+        )
 
-            with patch("app.api.files.probe_file_deep", mock_probe):
-                # First open triggers lazy ffprobe backfill and persists to SQLite
-                resp1 = client.get(f"/api/files/{file_id}/info")
-                assert resp1.status_code == 200
-                body1 = resp1.json()
-                assert mock_probe.await_count == 1
-                assert body1["video_dynamic_range"] == "DV HDR"
-                assert body1["video_dv_profile"] == "P8.1"
-                assert body1["video_tracks"][0]["video_profile"] == "Main 10"
-                assert body1["video_tracks"][0]["video_level"] == "L5.1"
-                assert body1["audio_tracks"][0]["object_audio"] == "Atmos"
+        with patch("app.api.files.probe_file_deep", mock_probe):
+            # First open triggers lazy ffprobe backfill and persists to SQLite
+            resp1 = await api_client.get(f"/api/files/{file_id}/info")
+            assert resp1.status_code == 200
+            body1 = resp1.json()
+            assert mock_probe.await_count == 1
+            assert body1["video_dynamic_range"] == "DV HDR"
+            assert body1["video_dv_profile"] == "P8.1"
+            assert body1["video_tracks"][0]["video_profile"] == "Main 10"
+            assert body1["video_tracks"][0]["video_level"] == "L5.1"
+            assert body1["audio_tracks"][0]["object_audio"] == "Atmos"
 
-                # Second open hits SQLite cache directly -> ZERO extra ffprobe calls
-                resp2 = client.get(f"/api/files/{file_id}/info")
-                assert resp2.status_code == 200
-                assert mock_probe.await_count == 1
+            # Second open hits SQLite cache directly -> ZERO extra ffprobe calls
+            resp2 = await api_client.get(f"/api/files/{file_id}/info")
+            assert resp2.status_code == 200
+            assert mock_probe.await_count == 1
 
-            # List endpoint now exposes persisted video_dv_profile & Atmos object_audio
-            list_resp = client.get("/api/files")
-            assert list_resp.status_code == 200
-            item = list_resp.json()["items"][0]
-            assert item["video_dynamic_range"] == "DV HDR"
-            assert item["video_dv_profile"] == "P8.1"
-            assert item["audio_summary"][0]["object_audio"] == "Atmos"
+        # List endpoint now exposes persisted video_dv_profile & Atmos object_audio
+        list_resp = await api_client.get("/api/files")
+        assert list_resp.status_code == 200
+        item = list_resp.json()["items"][0]
+        assert item["video_dynamic_range"] == "DV HDR"
+        assert item["video_dv_profile"] == "P8.1"
+        assert item["audio_summary"][0]["object_audio"] == "Atmos"
 
     def test_frontend_formatters_js_deep_badge_helpers(self) -> None:
         script = f"""
@@ -903,116 +889,104 @@ class TestArchitectReviewRegressionGuards:
         info2 = extract_media_file_info(row, raw)
         assert info2.video_tracks[0].frame_rate == "30 fps"
 
-    def test_lazy_backfill_skips_editor_scanning_placeholder_active_job_and_stale_row(
-        self, tmp_path: Path
+    async def test_lazy_backfill_skips_editor_scanning_placeholder_active_job_and_stale_row(
+        self,
+        api_app,
+        api_client: httpx.AsyncClient,
+        test_settings: Settings,
     ) -> None:
-        storage = tmp_path / "storage"
-        data_dir = tmp_path / "data"
-        storage.mkdir()
-        data_dir.mkdir()
+        storage = test_settings.storage_dir
         (storage / "Movie.mkv").write_bytes(b"movie-bytes")
         (storage / "Scanning.mkv").write_bytes(b"scan-bytes")
-
-        settings = Settings(
-            storage_dir=storage,
-            data_dir=data_dir,
-            static_dir=Path(__file__).resolve().parents[2] / "app" / "static",
-            health_timeout_sec=5.0,
-            scan_timeout_sec=5.0,
-            log_level="WARNING",
-            watch_mode=AppConstants.WATCH_MODE_OFF,
-        )
-        app = create_app(settings)
 
         deep_payload = parse_ffprobe_deep_payload(_sample_ffprobe_uhd_stream_data())
         mock_probe = AsyncMock(return_value=deep_payload)
 
-        with TestClient(app) as client:
-            media_repo: MediaFileRepository = app.state.media_repo
-            job_repo: JobRepository = app.state.job_repo
+        media_repo: MediaFileRepository = api_app.state.media_repo
+        job_repo: JobRepository = api_app.state.job_repo
 
-            # Row 1: pre-upgrade ready row
-            movie_id = media_repo.upsert(
-                MediaFileUpsert(
-                    filepath="Movie.mkv",
-                    folder="/",
-                    filename="Movie.mkv",
-                    size_bytes=5000,
-                    mtime=2000.0,
-                    duration_us=5_400_000_000,
-                    resolution="2160p",
-                    video_codec="HEVC",
-                    video_dynamic_range="HDR10",
-                    audio_summary_json="[]",
-                    subtitle_count=0,
-                    container_title="",
-                    has_global_tags=False,
-                    has_aac_51=False,
-                    has_ac3_eac3=True,
-                    raw_json=json.dumps(_sample_mkvmerge_payload()),
-                    scanned_at=utc_now_iso(),
-                )
-            )
-            # Row 2: scanning placeholder (raw_json='{}')
-            scanning_id, _ = media_repo.upsert_scanning_placeholder(
-                filepath="Scanning.mkv",
+        # Row 1: pre-upgrade ready row
+        movie_id = media_repo.upsert(
+            MediaFileUpsert(
+                filepath="Movie.mkv",
                 folder="/",
-                filename="Scanning.mkv",
-                size_bytes=100,
-                mtime=2001.0,
-            )
-
-            with patch("app.api.files.probe_file_deep", mock_probe):
-                # 1. Opening Single File Editor (GET /api/files/{id}) MUST NOT trigger deep ffprobe
-                ed_resp = client.get(f"/api/files/{movie_id}")
-                assert ed_resp.status_code == 200
-                assert mock_probe.await_count == 0
-
-                # 2. Opening File Info on 'scanning' placeholder MUST NOT probe or overwrite raw_json
-                scan_info_resp = client.get(f"/api/files/{scanning_id}/info")
-                assert scan_info_resp.status_code == 200
-                assert mock_probe.await_count == 0
-                scanning_row = media_repo.get_by_id(scanning_id)
-                assert scanning_row is not None
-                assert scanning_row["raw_json"] == "{}"
-
-                # 3. Active running job on Movie.mkv -> File Info MUST NOT run lazy ffprobe
-                job_repo.create_job(
-                    job_id="active-remux-1",
-                    filepath="Movie.mkv",
-                    config_json=json.dumps({"output_mode": "replace"}),
-                )
-                job_repo.claim_next_queued_job()
-                busy_info_resp = client.get(f"/api/files/{movie_id}/info")
-                assert busy_info_resp.status_code == 200
-                assert mock_probe.await_count == 0
-
-            # 4. Optimistic concurrency lock rejects stale mtime/size_bytes writes
-            stale_mtime_ok = media_repo.update_deep_probe_metadata(
-                movie_id,
-                raw_json='{"stale":true}',
-                video_dynamic_range="SDR",
-                video_dv_profile=None,
+                filename="Movie.mkv",
+                size_bytes=5000,
+                mtime=2000.0,
+                duration_us=5_400_000_000,
+                resolution="2160p",
+                video_codec="HEVC",
+                video_dynamic_range="HDR10",
                 audio_summary_json="[]",
-                expected_mtime=9999.0,
-                expected_size_bytes=5000,
+                subtitle_count=0,
+                container_title="",
+                has_global_tags=False,
+                has_aac_51=False,
+                has_ac3_eac3=True,
+                raw_json=json.dumps(_sample_mkvmerge_payload()),
+                scanned_at=utc_now_iso(),
             )
-            assert stale_mtime_ok is False
+        )
+        # Row 2: scanning placeholder (raw_json='{}')
+        scanning_id, _ = media_repo.upsert_scanning_placeholder(
+            filepath="Scanning.mkv",
+            folder="/",
+            filename="Scanning.mkv",
+            size_bytes=100,
+            mtime=2001.0,
+        )
 
-            stale_size_ok = media_repo.update_deep_probe_metadata(
-                movie_id,
-                raw_json='{"stale":true}',
-                video_dynamic_range="SDR",
-                video_dv_profile=None,
-                audio_summary_json="[]",
-                expected_mtime=2000.0,
-                expected_size_bytes=1234,
+        with patch("app.api.files.probe_file_deep", mock_probe):
+            # 1. Opening Single File Editor (GET /api/files/{id}) MUST NOT trigger deep ffprobe
+            ed_resp = await api_client.get(f"/api/files/{movie_id}")
+            assert ed_resp.status_code == 200
+            assert mock_probe.await_count == 0
+
+            # 2. Opening File Info on 'scanning' placeholder MUST NOT probe or overwrite raw_json
+            scan_info_resp = await api_client.get(f"/api/files/{scanning_id}/info")
+            assert scan_info_resp.status_code == 200
+            assert mock_probe.await_count == 0
+            scanning_row = media_repo.get_by_id(scanning_id)
+            assert scanning_row is not None
+            assert scanning_row["raw_json"] == "{}"
+
+            # 3. Active running job on Movie.mkv -> File Info MUST NOT run lazy ffprobe
+            job_repo.create_job(
+                job_id="active-remux-1",
+                filepath="Movie.mkv",
+                config_json=json.dumps({"output_mode": "replace"}),
             )
-            assert stale_size_ok is False
+            job_repo.claim_next_queued_job()
+            busy_info_resp = await api_client.get(f"/api/files/{movie_id}/info")
+            assert busy_info_resp.status_code == 200
+            assert mock_probe.await_count == 0
 
-            row_after = media_repo.get_by_id(movie_id)
-            assert row_after is not None
-            assert row_after["video_dynamic_range"] == "HDR10"
+        # 4. Optimistic concurrency lock rejects stale mtime/size_bytes writes
+        stale_mtime_ok = media_repo.update_deep_probe_metadata(
+            movie_id,
+            raw_json='{"stale":true}',
+            video_dynamic_range="SDR",
+            video_dv_profile=None,
+            audio_summary_json="[]",
+            expected_mtime=9999.0,
+            expected_size_bytes=5000,
+        )
+        assert stale_mtime_ok is False
+
+        stale_size_ok = media_repo.update_deep_probe_metadata(
+            movie_id,
+            raw_json='{"stale":true}',
+            video_dynamic_range="SDR",
+            video_dv_profile=None,
+            audio_summary_json="[]",
+            expected_mtime=2000.0,
+            expected_size_bytes=1234,
+        )
+        assert stale_size_ok is False
+
+        row_after = media_repo.get_by_id(movie_id)
+        assert row_after is not None
+        assert row_after["video_dynamic_range"] == "HDR10"
 
     def test_scanner_exports_public_exec_probe_subprocess(self) -> None:
         import app.api.files as files_api

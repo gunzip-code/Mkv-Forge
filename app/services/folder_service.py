@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -363,12 +364,12 @@ def search_storage_other_files(
 
     query_lower = (query or "").strip().lower()
     results: list[DirectoryOtherFile] = []
-    pending_dirs: list[tuple[Path, str]] = [(resolved_root, "/")]
+    pending_dirs: deque[tuple[Path, str]] = deque([(resolved_root, "/")])
     visited_real_dirs: set[Path] = {resolved_root}
     visited_dirs = 0
 
     while pending_dirs and visited_dirs < max_dirs and len(results) < max_results:
-        current_dir, current_display = pending_dirs.pop(0)
+        current_dir, current_display = pending_dirs.popleft()
         visited_dirs += 1
         try:
             with os.scandir(current_dir) as entries:

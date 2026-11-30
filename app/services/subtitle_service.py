@@ -36,6 +36,26 @@ def _safe_unlink(path: Path) -> None:
     except OSError:
         logger.debug("Ignoring cleanup failure for temp subtitle %s", path)
 
+
+async def _terminate_process_gracefully(proc: asyncio.subprocess.Process) -> None:
+    """Send SIGTERM and escalate to SIGKILL if a subprocess ignores termination (e.g. stalled NAS I/O)."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(
+            proc.wait(), timeout=AppConstants.SUBPROCESS_TERMINATE_GRACE_SEC
+        )
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            return
+        await proc.wait()
+
 _SRT_TIMESTAMP_LINE_RE = re.compile(
     r"^\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{3})\b"
 )
@@ -532,7 +552,7 @@ async def convert_external_subtitle_to_srt(
         if on_log is not None:
             on_log(f"Converted {source_path.name} → clean .srt ({cue_count} cues)")
         return cue_count
-    except Exception:
+    except BaseException:
         await asyncio.to_thread(_safe_unlink, output_srt_path)
         raise
     finally:
@@ -677,7 +697,7 @@ async def _extract_embedded_subtitles_via_mkvextract(
                 continue
             pct = parse_mkvextract_progress_line(line)
             if pct is not None:
-                bounded = min(99, pct) if pct < 100 else 99
+                bounded = min(AppConstants.SUBTITLE_EXTRACT_MAX_PRE_DONE_PERCENT, pct)
                 if bounded > last_percent:
                     last_percent = bounded
                     if on_progress is not None:
@@ -703,12 +723,7 @@ async def _extract_embedded_subtitles_via_mkvextract(
                 f"mkvextract timed out after {timeout_sec:.0f}s for {media_path.name}"
             ) from exc
         except BaseException:
-            if proc.returncode is None:
-                try:
-                    proc.terminate()
-                except ProcessLookupError:
-                    pass
-                await proc.wait()
+            await _terminate_process_gracefully(proc)
             raise
 
         if check_cancelled is not None:
@@ -877,12 +892,7 @@ async def _extract_embedded_subtitles_via_ffmpeg(
             f"Subtitle extraction timed out after {timeout_sec:.0f}s for {media_path.name}"
         ) from exc
     except BaseException:
-        if proc.returncode is None:
-            try:
-                proc.terminate()
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+        await _terminate_process_gracefully(proc)
         for spec in specs:
             await asyncio.to_thread(_safe_unlink, spec.temp_output_path)
         raise
@@ -916,7 +926,7 @@ async def _extract_embedded_subtitles_via_ffmpeg(
             cue_counts[spec.track_id] = cue_count
             if on_log is not None:
                 on_log(f"Extracted {label} → clean .srt ({cue_count} cues)")
-    except Exception:
+    except BaseException:
         for spec in specs:
             await asyncio.to_thread(_safe_unlink, spec.temp_output_path)
         raise
@@ -1221,11 +1231,15 @@ async def execute_subtitle_export(
                 forced=tr.forced_track,
                 hearing_impaired=tr.flag_hearing_impaired,
             )
-            rel_out = final_path.relative_to(storage_root.resolve()).as_posix()
+            rel_out = (
+                final_path.resolve(strict=False)
+                .relative_to(storage_root.resolve(strict=False))
+                .as_posix()
+            )
             exported_rel_paths.append(rel_out)
             if on_log is not None:
                 on_log(f"Saved sidecar subtitle: {final_path.name}")
-    except Exception:
+    except BaseException:
         for spec in specs:
             await asyncio.to_thread(_safe_unlink, spec.temp_output_path)
         raise

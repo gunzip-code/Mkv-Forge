@@ -83,7 +83,75 @@ class UserSettingsService:
                 AppConstants.DEFAULT_AUDIO_QUALITY,
             )
 
+    @staticmethod
+    def _upgrade_legacy_visible_extensions_dict(
+        raw_dict: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        """Upgrade exact legacy default `".mkv, .mp4"` to `".mkv, .mp4, .srt"` without altering custom lists."""
+        if "visible_media_extensions" not in raw_dict:
+            return raw_dict, False
+        raw_exts = raw_dict.get("visible_media_extensions")
+        if not isinstance(raw_exts, str):
+            return raw_dict, False
+        normalized = normalize_visible_extensions_csv(raw_exts)
+        if normalized != AppConstants.LEGACY_DEFAULT_VISIBLE_MEDIA_EXTENSIONS:
+            return raw_dict, False
+        upgraded = dict(raw_dict)
+        upgraded["visible_media_extensions"] = (
+            AppConstants.DEFAULT_VISIBLE_MEDIA_EXTENSIONS
+        )
+        return upgraded, True
+
+    def _ensure_srt_default_migrated(self) -> None:
+        """One-time upgrade: migrate legacy default `".mkv, .mp4"` -> `".mkv, .mp4, .srt"`.
+
+        Older installs persisted the full `UserSettings` JSON whenever any setting was saved,
+        freezing `visible_media_extensions: ".mkv, .mp4"` in SQLite even if the user never
+        customized visible extensions. Runs at most once per DB so any explicit future removal
+        of `.srt` by the user is strictly respected.
+        """
+        if self._state_repo.get(AppConstants.STATE_KEY_VISIBLE_EXTS_SRT_MIGRATED):
+            return
+
+        raw_system = self._state_repo.get(AppConstants.STATE_KEY_USER_SETTINGS)
+        if raw_system:
+            try:
+                parsed = json.loads(raw_system)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                upgraded, changed = self._upgrade_legacy_visible_extensions_dict(parsed)
+                if changed:
+                    self._state_repo.set(
+                        AppConstants.STATE_KEY_USER_SETTINGS,
+                        json.dumps(upgraded, separators=(",", ":")),
+                    )
+
+        if self._auth_repo is not None:
+            for user in self._auth_repo.list_local_users():
+                raw_prefs = str(user.get("preferences_json") or "{}")
+                try:
+                    parsed_prefs = json.loads(raw_prefs)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(parsed_prefs, dict):
+                    continue
+                upgraded_prefs, changed_prefs = (
+                    self._upgrade_legacy_visible_extensions_dict(parsed_prefs)
+                )
+                if changed_prefs:
+                    self._auth_repo.set_user_preferences_json(
+                        int(user["id"]),
+                        json.dumps(upgraded_prefs, separators=(",", ":")),
+                    )
+
+        self._state_repo.set(
+            AppConstants.STATE_KEY_VISIBLE_EXTS_SRT_MIGRATED,
+            AppConstants.MIGRATION_DONE_FLAG,
+        )
+
     def _load_system_dict(self) -> dict[str, Any]:
+        self._ensure_srt_default_migrated()
         raw = self._state_repo.get(AppConstants.STATE_KEY_USER_SETTINGS)
         if not raw:
             return UserSettings().model_dump()

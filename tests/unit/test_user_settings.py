@@ -6,7 +6,7 @@ import pytest
 
 from app.config import AppConstants
 from app.db.connection import DatabaseManager
-from app.db.repositories import AppStateRepository
+from app.db.repositories import AppStateRepository, AuthRepository
 from app.models.schemas import UserSettingsUpdate
 from app.services.probe_parser import parse_mkvmerge_json
 from app.services.user_settings import UserSettingsService
@@ -61,6 +61,76 @@ class TestUserSettingsService:
 
         result = UserSettingsService(state_repo).get()
         assert result.show_video_details is False
+
+    def test_one_time_migration_upgrades_legacy_visible_extensions_and_respects_future_opt_out(
+        self, db_manager: DatabaseManager
+    ) -> None:
+        state_repo = AppStateRepository(db_manager)
+        auth_repo = AuthRepository(db_manager)
+
+        # Simulate pre-upgrade install where saving any setting froze ".mkv, .mp4"
+        state_repo.set(
+            AppConstants.STATE_KEY_USER_SETTINGS,
+            '{"show_media_files_only":true,"visible_media_extensions":".mkv, .mp4"}',
+        )
+        legacy_user = auth_repo.create_user(
+            username="legacyuser",
+            display_name="Legacy User",
+            password_hash="h",
+            preferences_json='{"visible_media_extensions":".mkv, .mp4"}',
+        )
+        custom_user = auth_repo.create_user(
+            username="customuser",
+            display_name="Custom User",
+            password_hash="h",
+            preferences_json='{"visible_media_extensions":".mkv, .mp4, .ass"}',
+        )
+        corrupt_user = auth_repo.create_user(
+            username="corruptuser",
+            display_name="Corrupt User",
+            password_hash="h",
+            preferences_json="{not-json",
+        )
+
+        service = UserSettingsService(state_repo, auth_repo)
+        # First read upgrades system + legacy user once, leaves custom & corrupt safe
+        assert service.get().visible_media_extensions == ".mkv, .mp4, .srt"
+        assert (
+            service.get(user_id=int(legacy_user["id"])).visible_media_extensions
+            == ".mkv, .mp4, .srt"
+        )
+        assert (
+            service.get(user_id=int(custom_user["id"])).visible_media_extensions
+            == ".mkv, .mp4, .ass"
+        )
+        assert (
+            service.get(user_id=int(corrupt_user["id"])).visible_media_extensions
+            == ".mkv, .mp4, .srt"
+        )
+        assert (
+            state_repo.get(AppConstants.STATE_KEY_VISIBLE_EXTS_SRT_MIGRATED)
+            == AppConstants.MIGRATION_DONE_FLAG
+        )
+
+        # Subsequent explicit user opt-out of .srt MUST be respected forever!
+        service.update(UserSettingsUpdate(visible_media_extensions=".mkv, .mp4"))
+        assert (
+            UserSettingsService(state_repo, auth_repo).get().visible_media_extensions
+            == ".mkv, .mp4"
+        )
+
+    def test_one_time_migration_preserves_custom_system_extensions(
+        self, db_manager: DatabaseManager
+    ) -> None:
+        state_repo = AppStateRepository(db_manager)
+        state_repo.set(
+            AppConstants.STATE_KEY_USER_SETTINGS,
+            '{"show_media_files_only":true,"visible_media_extensions":".mkv, .mp4, .nfo"}',
+        )
+        assert (
+            UserSettingsService(state_repo).get().visible_media_extensions
+            == ".mkv, .mp4, .nfo"
+        )
 
 
 class TestVideoDynamicRangeClassification:

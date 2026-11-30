@@ -1651,4 +1651,66 @@ class TestOtherFilesVisibilitySearchAndFileInfoSidecars:
         assert "Sidecar Subtitles on Disk" in html
         assert "infoModal.data.sidecar_subtitles" in html
 
+    async def test_cancelled_error_cleans_up_temp_subtitles_and_symlinked_storage_root_resolves(
+        self, tmp_path: Path, db_manager: DatabaseManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_storage = tmp_path / "real_storage"
+        movies = real_storage / "movies"
+        movies.mkdir(parents=True)
+        symlink_storage = tmp_path / "linked_storage"
+        symlink_storage.symlink_to(real_storage)
+
+        media_repo = MediaFileRepository(db_manager)
+        job_repo = JobRepository(db_manager)
+        _seed_media_row(media_repo, real_storage, rel_filepath="movies/Film.mkv")
+        # Pass unresolved symlink path to verify rel_out resolves cleanly against storage_root
+        symlinked_source = symlink_storage / "movies" / "Film.mkv"
+
+        async def _fake_extract_ok(media_path, specs, **_kwargs):
+            for sp in specs:
+                sp.temp_output_path.write_text(
+                    "1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8"
+                )
+            return {sp.track_id: 1 for sp in specs}
+
+        monkeypatch.setattr(
+            "app.services.subtitle_service.extract_embedded_subtitles_to_srt",
+            _fake_extract_ok,
+        )
+
+        # 1. CancelledError right before placement MUST clean up temp .mkvforge.sub.srt files
+        calls = {"n": 0}
+
+        def _cancel_after_extract() -> None:
+            calls["n"] += 1
+            raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await execute_subtitle_export(
+                symlinked_source,
+                rel_filepath="movies/Film.mkv",
+                track_ids=[2],
+                storage_root=symlink_storage,
+                media_repo=media_repo,
+                job_repo=job_repo,
+                job_id="job-cancel-clean",
+                check_cancelled=_cancel_after_extract,
+            )
+        leftover_temps = [p.name for p in movies.glob(f"*{AppConstants.SUBTITLE_TEMP_SUFFIX}")]
+        assert leftover_temps == []
+
+        # 2. Successful export via symlinked storage root returns clean relative POSIX path
+        result = await execute_subtitle_export(
+            symlinked_source,
+            rel_filepath="movies/Film.mkv",
+            track_ids=[2],
+            storage_root=symlink_storage,
+            media_repo=media_repo,
+            job_repo=job_repo,
+            job_id="job-symlink-ok",
+        )
+        assert result.exported_rel_filepaths == ["movies/Film.en.srt"]
+        assert (real_storage / "movies" / "Film.en.srt").is_file()
+
+
 

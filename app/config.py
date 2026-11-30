@@ -366,6 +366,7 @@ class AppConstants:
 
     # Persistent user settings defaults (stored in SQLite app_state)
     STATE_KEY_USER_SETTINGS: str = "user_settings"
+    STATE_KEY_VISIBLE_EXTS_SRT_MIGRATED: str = "visible_exts_srt_default_v1"
     STATE_KEY_LAST_AUTO_CLEANUP_AT: str = "last_auto_cleanup_at"
     STATE_KEY_AUTH_MODE: str = "auth_mode"
 
@@ -511,7 +512,9 @@ class AppConstants:
     FLAC_PICTURE_TYPE_FRONT_COVER: int = 3
     FLAC_BLOCK_TYPE_PICTURE: int = 6
     DEFAULT_SHOW_MEDIA_FILES_ONLY: bool = True
+    LEGACY_DEFAULT_VISIBLE_MEDIA_EXTENSIONS: str = ".mkv, .mp4"
     DEFAULT_VISIBLE_MEDIA_EXTENSIONS: str = ".mkv, .mp4, .srt"
+    MIGRATION_DONE_FLAG: str = "1"
     OTHER_FILES_RECURSIVE_MAX_RESULTS: int = 200
     OTHER_FILES_RECURSIVE_MAX_DIRS: int = 2000
     MAX_VISIBLE_EXTENSIONS_LEN: int = 256
@@ -868,6 +871,8 @@ class AppConstants:
     SUBTITLE_TEMP_RAW_EXTRACT_SUFFIX: str = ".mkvforge.rawsub"
     SUBTITLE_CONVERT_TIMEOUT_SEC: float = 60.0
     SUBTITLE_EXPORT_TIMEOUT_SEC: float = 1800.0
+    SUBTITLE_EXTRACT_MAX_PRE_DONE_PERCENT: int = 99
+    SUBPROCESS_TERMINATE_GRACE_SEC: float = 5.0
     SUBTITLE_MAX_EXPORT_TRACKS: int = 32
     SUBTITLE_MAX_COLLISIONS: int = 100
     SUBTITLE_MAX_EXTERNAL_READ_BYTES: int = 32 * 1024 * 1024

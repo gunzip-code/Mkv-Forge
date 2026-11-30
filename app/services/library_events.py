@@ -118,7 +118,12 @@ class LibraryEventBroker:
         self._pending_ids.clear()
 
         unique_actions = set(actions)
-        if len(unique_actions) == 1 and actions[0] in ("added", "updated", "deleted"):
+        if len(unique_actions) == 1 and actions[0] in (
+            "added",
+            "updated",
+            "deleted",
+            AppConstants.LIBRARY_EVENT_ACTION_METADATA,
+        ):
             resolved_action = actions[0]
         else:
             resolved_action = "batch"

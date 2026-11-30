@@ -51,21 +51,25 @@ def _row_to_job_item(row: dict[str, Any]) -> JobItemResponse:
     """Convert a SQLite jobs row into a JobItemResponse schema with change summary."""
     filepath = str(row["filepath"])
     output_filepath = row.get("output_filepath")
+    status = str(row["status"])
+    warnings = decode_warnings_json(row.get("warnings_json"))
     output_mode, changes = summarize_job_changes(
         row.get("config_json"),
         filepath=filepath,
         output_filepath=str(output_filepath) if output_filepath else None,
+        status=status,
+        warnings=warnings,
     )
     return JobItemResponse(
         id=str(row["id"]),
         filepath=filepath,
         output_filepath=output_filepath,
         output_mode=output_mode,
-        status=str(row["status"]),
+        status=status,
         stage=row.get("stage"),
         progress=int(row.get("progress") or 0),
         changes=changes,
-        warnings=decode_warnings_json(row.get("warnings_json")),
+        warnings=warnings,
         error_message=row.get("error_message"),
         created_at=str(row["created_at"]),
         completed_at=row.get("completed_at"),

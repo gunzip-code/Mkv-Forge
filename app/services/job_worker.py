@@ -32,6 +32,7 @@ from app.services.upload_service import (
     UploadService,
     extract_upload_ids_from_tracks,
 )
+from app.services.verify_runner import execute_file_verify
 from app.services.user_settings import UserSettingsService
 from app.utils.job_lanes import normalize_job_lane, resolve_job_lane
 from app.utils.paths import (
@@ -708,6 +709,25 @@ class JobWorker:
                     is_cancelled=lambda: cancel_event.is_set()
                     or self._stop_event.is_set(),
                 )
+            elif config.operation == AppConstants.JOB_OP_VERIFY:
+                processing_policy = await asyncio.to_thread(
+                    self._resolve_processing_policy
+                )
+                result = await execute_file_verify(
+                    source_path,
+                    rel_filepath=rel_filepath,
+                    mode=config.verify_mode,
+                    duration_us=duration_us,
+                    media_repo=self._media_repo,
+                    media_row=media_row,
+                    library_broker=self._library_broker,
+                    processing_policy=processing_policy,
+                    on_stage=_on_stage,
+                    on_progress=_on_progress,
+                    on_log=_on_log,
+                    on_process_started=_on_process_started,
+                    check_cancelled=_check_cancelled,
+                )
             else:
                 processing_policy = await asyncio.to_thread(
                     self._resolve_processing_policy
@@ -751,13 +771,14 @@ class JobWorker:
                 output_filepath=result.output_rel_filepath,
                 warnings=result.warnings,
             )
-            if self._folder_cache is not None:
+            if self._folder_cache is not None and config.operation != AppConstants.JOB_OP_VERIFY:
                 self._folder_cache.invalidate_folder(
                     extract_folder(rel_filepath), include_parent=True
                 )
-                self._folder_cache.invalidate_folder(
-                    extract_folder(result.output_rel_filepath), include_parent=True
-                )
+                if result.output_rel_filepath:
+                    self._folder_cache.invalidate_folder(
+                        extract_folder(result.output_rel_filepath), include_parent=True
+                    )
             self._broker.publish_terminal(
                 job_id=job_id,
                 filepath=rel_filepath,

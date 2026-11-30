@@ -513,8 +513,10 @@ class TestDesignSystemTokensAndPrimitives:
         dash_end = html.index("<!-- SCREEN 2: LIBRARY EXPLORER", dash_start)
         dash_block = html[dash_start:dash_end]
 
-        # Option B: Last Scan moved to top Dashboard header next to Live Watch; KPI Cell #4 is Untagged Audio (und)
+        # Option B: Last Scan moved to top Dashboard header next to Healthy status badge; KPI Cell #4 is Untagged Audio (und)
         header_end = dash_block.index("<!-- Unified Hairline-Divided KPI Stat Strip -->")
+        assert "<span>Healthy</span>" in dash_block[:header_end]
+        assert "Live Watch" not in dash_block[:header_end]
         assert "Last Scan:" in dash_block[:header_end]
         assert "Untagged Audio (und)" in dash_block[header_end:]
         assert "openLibraryPreset({ audioLanguage: 'und' })" in dash_block

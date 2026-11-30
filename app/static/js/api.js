@@ -372,6 +372,15 @@
           destination_folder: destinationFolder,
         }),
       }),
+    verifyFiles: (fileIds, mode = "quick") =>
+      requestJson(`${API.FILES}/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          file_ids: fileIds,
+          mode,
+        }),
+      }),
     moveFiles: (fileIds, destinationFolder) =>
       requestJson(`${API.FILES}/move`, {
         method: "POST",

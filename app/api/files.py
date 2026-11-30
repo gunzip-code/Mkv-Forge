@@ -101,6 +101,10 @@ def _row_to_list_item(
         has_cover_art=bool(row.get("has_cover_art")),
         needs_conversion=needs_conversion,
         scan_status=scan_status,  # type: ignore[arg-type]
+        verify_status=row.get("verify_status"),
+        verify_mode=row.get("verify_mode"),
+        verify_error_count=row.get("verify_error_count"),
+        verified_at=row.get("verified_at"),
         scanned_at=str(row["scanned_at"]),
     )
 

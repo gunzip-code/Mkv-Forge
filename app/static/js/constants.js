@@ -446,6 +446,7 @@ window.MKVForgeConstants = Object.freeze({
       CHAPTERS_MODAL: "chapters_modal",
       FACTORY_RESET_MODAL: "factory_reset_modal",
       INFO_MODAL: "info_modal",
+      VERIFY_MODAL: "verify_modal",
       FOLDER_PICKER: "folder_picker",
       DELETE_MODAL: "delete_modal",
       RENAME_MODAL: "rename_modal",
@@ -468,6 +469,7 @@ window.MKVForgeConstants = Object.freeze({
       "chapters_modal",
       "factory_reset_modal",
       "info_modal",
+      "verify_modal",
       "folder_picker",
       "delete_modal",
       "rename_modal",
@@ -1289,5 +1291,30 @@ window.MKVForgeConstants = Object.freeze({
       opus: "320k",
       flac: null,
     }),
+  }),
+
+  VERIFY: Object.freeze({
+    MODES: Object.freeze({
+      QUICK: "quick",
+      DEEP: "deep",
+    }),
+    STATUSES: Object.freeze({
+      OK: "ok",
+      CORRUPT: "corrupt",
+    }),
+    OPTIONS: Object.freeze([
+      Object.freeze({
+        id: "quick",
+        label: "Quick Check",
+        badge: "Recommended",
+        hint: "Fast container, timestamp & packet check at disk speed (minimal CPU).",
+      }),
+      Object.freeze({
+        id: "deep",
+        label: "Deep Decode",
+        badge: "Thorough",
+        hint: "Full video & audio frame decode to catch bit-rot & corrupt macroblocks (CPU-intensive).",
+      }),
+    ]),
   }),
 });

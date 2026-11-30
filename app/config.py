@@ -792,9 +792,35 @@ class AppConstants:
     JOB_SSE_MAX_RETAINED_LOG_JOBS: int = 8
     JOB_OP_REMUX: str = "remux"
     JOB_OP_COPY: str = "copy"
+    JOB_OP_VERIFY: str = "verify"
     JOB_OP_DELETE: str = "delete"
     JOB_OP_MOVE: str = "move"
     JOB_OP_RENAME: str = "rename"
+    JOB_STAGE_VERIFYING: str = "verifying"
+
+    # File integrity verification modes, statuses, and bounds
+    VERIFY_MODE_QUICK: str = "quick"
+    VERIFY_MODE_DEEP: str = "deep"
+    ALLOWED_VERIFY_MODES: frozenset[str] = frozenset({"quick", "deep"})
+    VERIFY_STATUS_OK: str = "ok"
+    VERIFY_STATUS_CORRUPT: str = "corrupt"
+    ALLOWED_VERIFY_STATUSES: frozenset[str] = frozenset({"ok", "corrupt"})
+    VERIFY_MAX_ERROR_LINES: int = 50
+    VERIFY_MAX_WARNING_LINES: int = 25
+    VERIFY_STDERR_LINE_MAX_LEN: int = 300
+    VERIFY_FFMPEG_ERR_DETECT: str = "+crccheck+bitstream+buffer"
+    VERIFY_PROGRESS_STATS_PERIOD_SEC: str = "0.5"
+    VERIFY_LOG_MILESTONE_PERCENTS: tuple[int, ...] = (25, 50, 75)
+    VERIFY_MAX_FILES_PER_BATCH: int = 500
+    LIBRARY_EVENT_ACTION_METADATA: str = "metadata"
+    VERIFY_MAP_ARGS: tuple[str, ...] = (
+        "-map",
+        "0:V?",
+        "-map",
+        "0:a?",
+        "-map",
+        "0:s?",
+    )
     JOB_STAGE_COPYING: str = "copying"
     JOB_STAGE_COPYING_LABEL: str = "Copying file"
     JOB_STAGE_DELETED: str = "deleted"
@@ -803,6 +829,7 @@ class AppConstants:
     DIAG_SEVERITY_FIX: str = "fix"
     DIAG_SEVERITY_CLEANUP: str = "cleanup"
     DIAG_SEVERITY_INFO: str = "info"
+    DIAG_SEVERITY_ERROR: str = "error"
     DIAG_CATEGORY_AUDIO: str = "audio"
     DIAG_CATEGORY_VIDEO: str = "video"
     DIAG_CATEGORY_METADATA: str = "metadata"

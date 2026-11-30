@@ -71,6 +71,8 @@ def summarize_job_changes(
     *,
     filepath: str,
     output_filepath: str | None = None,
+    status: str | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[str | None, list[JobChangeItem]]:
     """Derive `(output_mode, changes)` from a job's persisted `config_json`.
 
@@ -101,6 +103,21 @@ def summarize_job_changes(
             else f"Copy → {dest_display}"
         )
         return AppConstants.JOB_OP_COPY, [JobChangeItem(kind="output", label=label)]
+
+    if op == AppConstants.JOB_OP_VERIFY:
+        verify_mode = str(raw.get("verify_mode") or AppConstants.VERIFY_MODE_QUICK).strip().lower()
+        mode_label = "Deep" if verify_mode == AppConstants.VERIFY_MODE_DEEP else "Quick"
+        if status == AppConstants.JOB_STATUS_COMPLETED:
+            if warnings:
+                return AppConstants.JOB_OP_VERIFY, [
+                    JobChangeItem(kind="removed", label=str(warnings[0]))
+                ]
+            return AppConstants.JOB_OP_VERIFY, [
+                JobChangeItem(kind="output", label=f"Verified OK ({mode_label} · 0 errors)")
+            ]
+        return AppConstants.JOB_OP_VERIFY, [
+            JobChangeItem(kind="changed", label=f"Verify Integrity ({mode_label})")
+        ]
 
     if op == AppConstants.JOB_OP_DELETE:
         is_folder = bool(raw.get("is_folder"))

@@ -131,6 +131,10 @@ class MediaFileListItem(BaseModel):
     has_cover_art: bool = False
     needs_conversion: bool = False
     scan_status: Literal["ready", "scanning", "error"] = AppConstants.FILE_SCAN_STATUS_READY  # type: ignore[assignment]
+    verify_status: Literal["ok", "corrupt"] | None = None
+    verify_mode: Literal["quick", "deep"] | None = None
+    verify_error_count: int | None = None
+    verified_at: str | None = None
     scanned_at: str
 
 
@@ -357,7 +361,7 @@ class MediaDiagnosticItem(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    severity: Literal["fix", "cleanup", "info"]
+    severity: Literal["fix", "cleanup", "info", "error"]
     category: Literal["audio", "video", "metadata", "container"]
     badge: str
     title: str
@@ -380,6 +384,10 @@ class MediaFileInfoResponse(BaseModel):
     video_codec: str | None = None
     video_dynamic_range: str | None = None
     video_dv_profile: str | None = None
+    verify_status: Literal["ok", "corrupt"] | None = None
+    verify_mode: Literal["quick", "deep"] | None = None
+    verify_error_count: int | None = None
+    verified_at: str | None = None
     needs_fix: bool = False
     playback_profile_label: str | None = None
     diagnostics: list[MediaDiagnosticItem] = Field(default_factory=list)
@@ -463,7 +471,7 @@ class LibraryChangedEvent(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    action: Literal["added", "updated", "deleted", "batch"]
+    action: Literal["added", "updated", "deleted", "metadata", "batch"]
     count: int = 1
     filepaths: list[str] = Field(default_factory=list)
     file_ids: list[int] = Field(default_factory=list)
@@ -1026,12 +1034,13 @@ class ExternalTrackConfig(BaseModel):
 
 
 class JobConfig(BaseModel):
-    """Full remux and optional audio transcode specification."""
+    """Full remux, copy, or integrity verification specification."""
 
     model_config = ConfigDict(frozen=True)
 
-    operation: Literal["remux", "copy"] = AppConstants.JOB_OP_REMUX
+    operation: Literal["remux", "copy", "verify"] = AppConstants.JOB_OP_REMUX  # type: ignore[assignment]
     copy_destination_folder: str | None = None
+    verify_mode: Literal["quick", "deep"] = AppConstants.VERIFY_MODE_QUICK  # type: ignore[assignment]
     container: ContainerMetadataConfig = Field(default_factory=ContainerMetadataConfig)
     audio_conversion: AudioConversionConfig = Field(
         default_factory=AudioConversionConfig
@@ -1056,6 +1065,8 @@ class JobConfig(BaseModel):
                 raise ValueError(
                     "copy_destination_folder is required when operation is 'copy'"
                 )
+            return self
+        if self.operation == AppConstants.JOB_OP_VERIFY:
             return self
         if self.output_mode == "save_as":
             if self.output_path is None or not self.output_path.strip():
@@ -1193,6 +1204,18 @@ class FilesCopyRequest(BaseModel):
 
     file_ids: list[int] = Field(min_length=1)
     destination_folder: str
+
+
+class FilesVerifyRequest(BaseModel):
+    """Request payload for POST /api/files/verify (single or multi-select)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    file_ids: list[int] = Field(
+        min_length=1,
+        max_length=AppConstants.VERIFY_MAX_FILES_PER_BATCH,
+    )
+    mode: Literal["quick", "deep"] = AppConstants.VERIFY_MODE_QUICK  # type: ignore[assignment]
 
 
 class BatchCopyEnqueueResponse(BaseModel):

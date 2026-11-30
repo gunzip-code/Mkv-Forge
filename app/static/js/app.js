@@ -648,6 +648,7 @@
       newFolderModal: null,
       cancelJobModal: null,
       infoModal: null,
+      verifyModal: null,
 
       // Mobile Pull-to-Refresh gesture state
       pullRefresh: PR.createPullRefreshState(),
@@ -793,6 +794,8 @@
               this.closeContextMenu();
             } else if (this.infoModal) {
               this.closeFileInfoModal();
+            } else if (this.verifyModal) {
+              this.closeVerifyFilesModal();
             } else if (this.cancelJobModal) {
               this.closeCancelJobModal();
             } else if (this.deleteModal) {
@@ -2388,6 +2391,7 @@
           this.scanMenuOpen ||
             this.contextMenu ||
             this.infoModal ||
+            this.verifyModal ||
             this.deleteModal ||
             this.renameModal ||
             this.newFolderModal ||
@@ -3030,6 +3034,7 @@
             this.folderPickerOpen ||
             this.batchModal ||
             this.infoModal ||
+            this.verifyModal ||
             this.isSettingsOpen ||
             this.jobsDrawerOpen ||
             this.testMediaModalOpen ||
@@ -3334,6 +3339,7 @@
         if (this.addAudioModalOpen) active.push(L.ADD_AUDIO_MODAL || "add_audio_modal");
         if (this.factoryResetModalOpen) active.push(L.FACTORY_RESET_MODAL || "factory_reset_modal");
         if (this.infoModal) active.push(L.INFO_MODAL || "info_modal");
+        if (this.verifyModal) active.push(L.VERIFY_MODAL || "verify_modal");
         if (this.folderPickerOpen) active.push(L.FOLDER_PICKER || "folder_picker");
         if (this.deleteModal) active.push(L.DELETE_MODAL || "delete_modal");
         if (this.renameModal) active.push(L.RENAME_MODAL || "rename_modal");
@@ -3405,6 +3411,9 @@
             break;
           case L.INFO_MODAL || "info_modal":
             this.closeFileInfoModal();
+            break;
+          case L.VERIFY_MODAL || "verify_modal":
+            this.closeVerifyFilesModal();
             break;
           case L.FACTORY_RESET_MODAL || "factory_reset_modal":
             this.closeFactoryResetModal();
@@ -4022,6 +4031,7 @@
             this.folderBarMenuOpen ||
             this.scanMenuOpen ||
             this.infoModal ||
+            this.verifyModal ||
             this.cancelJobModal ||
             this.deleteModal ||
             this.renameModal ||
@@ -4262,8 +4272,13 @@
       _handleLibraryChangedEvent(payload) {
         if (!payload) return;
 
-        // 1. File Editor: never wipe unsaved edits; warn immediately if THIS open file changed
-        if (this.route === C.ROUTES.EDITOR && this.editorFile) {
+        // 1. File Editor: never wipe unsaved edits; warn immediately if THIS open file changed on disk.
+        // Skip DB-only `metadata` status updates (e.g. read-only integrity verification) since the file is untouched.
+        if (
+          payload.action !== "metadata" &&
+          this.route === C.ROUTES.EDITOR &&
+          this.editorFile
+        ) {
           const changedIds = Array.isArray(payload.file_ids)
             ? payload.file_ids
             : [];
@@ -4405,8 +4420,66 @@
           }
         }
 
-        // Sync primary legacy `liveJob` to the primary remaining active job (or terminal payload)
-        const remainingActive = this.activeJobsList;
+        // Reconcile stale REST `jobsState.active_jobs` BEFORE rebuilding `liveJob` /
+        // `activeJobsList` so a job that finished during an SSE reconnect cannot
+        // resurrect itself into legacy `liveJob` as `running`.
+        let snapshotPrunedStaleRest = false;
+        if (reduced.isSnapshot) {
+          const snapshotActiveIds = new Set(Object.keys(reduced.nextMap || {}));
+          const prevRestList = Array.isArray(this.jobsState.active_jobs)
+            ? this.jobsState.active_jobs
+            : this.jobsState.active
+            ? [this.jobsState.active]
+            : [];
+          const staleRestJobs = prevRestList.filter(
+            (item) => item && item.id && !snapshotActiveIds.has(item.id)
+          );
+          if (staleRestJobs.length > 0) {
+            const survivingRest = prevRestList.filter(
+              (item) => item && item.id && snapshotActiveIds.has(item.id)
+            );
+            this.jobsState = {
+              ...this.jobsState,
+              active: survivingRest[0] || null,
+              active_jobs: survivingRest,
+            };
+            snapshotPrunedStaleRest = true;
+          }
+        }
+
+        const wasInRestActive = Boolean(
+          incomingJobId &&
+            ((this.jobsState.active_jobs || []).some(
+              (item) => item && item.id === incomingJobId
+            ) ||
+              (this.jobsState.active &&
+                this.jobsState.active.id === incomingJobId))
+        );
+        const isTrackedTerminal = Boolean(
+          reduced.terminalJob &&
+            (reduced.terminalJob.wasTracked ||
+              wasInRestActive ||
+              prev === C.STATUSES.RUNNING)
+        );
+        if (isTrackedTerminal && terminalStatuses.includes(payload.status)) {
+          const remainingRestActive = (this.jobsState.active_jobs || []).filter(
+            (item) => item && item.id !== incomingJobId
+          );
+          this.jobsState = {
+            ...this.jobsState,
+            active: remainingRestActive[0] || null,
+            active_jobs: remainingRestActive,
+          };
+        }
+
+        // Sync primary legacy `liveJob` to the primary remaining active job (or terminal payload).
+        // Pass `null` for `legacyLiveJob` so the finishing job's own stale `this.liveJob`
+        // (still `status: "running"`) can NEVER resurrect itself when the last lane finishes!
+        const remainingActive = JL
+          ? JL.buildActiveJobsList(this.liveJobsById, this.jobsState, null)
+          : Object.values(this.liveJobsById || {}).filter(
+              (item) => item && item.status === C.STATUSES.RUNNING
+            );
         if (remainingActive.length > 0) {
           this.liveJob = { ...this.liveJob, ...remainingActive[0] };
           this._lastJobStatus = C.STATUSES.RUNNING;
@@ -4419,21 +4492,13 @@
         if (reduced.startedNewJob) {
           this.loadJobs();
         }
+        if (snapshotPrunedStaleRest) {
+          this.loadJobs({ force: true });
+          this._scheduleLibraryAndDashboardRefresh();
+        }
 
-        const isTrackedTerminal = Boolean(
-          reduced.terminalJob &&
-            (reduced.terminalJob.wasTracked || prev === C.STATUSES.RUNNING)
-        );
         if (isTrackedTerminal && terminalStatuses.includes(payload.status)) {
           this._flushLiveLogs();
-          const remainingRestActive = (this.jobsState.active_jobs || []).filter(
-            (item) => item && item.id !== incomingJobId
-          );
-          this.jobsState = {
-            ...this.jobsState,
-            active: remainingRestActive[0] || null,
-            active_jobs: remainingRestActive,
-          };
           if (incomingJobId && this.openLogJobIds[incomingJobId]) {
             const nextOpen = { ...this.openLogJobIds };
             delete nextOpen[incomingJobId];
@@ -4445,7 +4510,8 @@
             this.route === C.ROUTES.EDITOR &&
             this.editorFile &&
             payload.filepath === this.editorFile.filepath &&
-            payload.status === C.STATUSES.COMPLETED
+            payload.status === C.STATUSES.COMPLETED &&
+            payload.stage !== "verifying"
           ) {
             if (!Ed.isMp4File(this.editorFile)) {
               this.loadEditor(this.editorFile.id);
@@ -6001,6 +6067,88 @@
         });
       },
 
+      openVerifyFilesModal(fileIds, { title = null } = {}) {
+        const ids = Array.isArray(fileIds) ? fileIds.filter(Boolean) : [];
+        if (ids.length === 0) return;
+        this.bulkActionsMenuOpen = false;
+        const countLabel = ids.length === 1 ? "1 File" : `${ids.length} Files`;
+        const defaultMode =
+          (C.VERIFY && C.VERIFY.MODES && C.VERIFY.MODES.QUICK) || "quick";
+        this.verifyModal = {
+          fileIds: ids,
+          title: title || countLabel,
+          mode: defaultMode,
+          submitting: false,
+          error: null,
+        };
+        this._syncBodyScrollLock();
+        this._scheduleMobileNavSync();
+      },
+
+      closeVerifyFilesModal() {
+        if (this.verifyModal && this.verifyModal.submitting) return;
+        this.verifyModal = null;
+        this._syncBodyScrollLock();
+        this._scheduleMobileNavSync();
+      },
+
+      async submitVerifyFiles() {
+        if (!this.verifyModal || this.verifyModal.submitting) return;
+        const { fileIds, mode } = this.verifyModal;
+        if (!Array.isArray(fileIds) || fileIds.length === 0) return;
+        this.verifyModal.submitting = true;
+        this.verifyModal.error = null;
+        try {
+          const res = await Api.verifyFiles(fileIds, mode);
+          this.verifyModal = null;
+          this._syncBodyScrollLock();
+          this._scheduleMobileNavSync();
+          this.clearSelection();
+          this.loadJobs({ force: true });
+          const modeLabel = mode === "deep" ? "Deep Decode" : "Quick Check";
+          const enqueuedCount = Number(res.enqueued || 0);
+          const failedCount = Number(res.failed || 0);
+          if (failedCount > 0) {
+            const firstErr =
+              ((res.results || []).find((r) => !r.ok) || {}).error ||
+              "some files skipped";
+            this.showToast(
+              `Queued ${enqueuedCount} ${modeLabel} ${enqueuedCount === 1 ? "check" : "checks"}, skipped ${failedCount}: ${firstErr}`,
+              "info"
+            );
+          } else {
+            this.showToast(
+              `Queued ${modeLabel} for ${enqueuedCount} ${enqueuedCount === 1 ? "file" : "files"}.`,
+              "success"
+            );
+          }
+        } catch (err) {
+          if (this.verifyModal) {
+            this.verifyModal.error =
+              (err && err.message) || "Failed to queue integrity verification.";
+          }
+        } finally {
+          if (this.verifyModal) {
+            this.verifyModal.submitting = false;
+          }
+        }
+      },
+
+      formatVerifyStatusSummary(item) {
+        if (!item || !item.verify_status) return "";
+        const modeLabel = item.verify_mode === "deep" ? "Deep" : "Quick";
+        const timePart = item.verified_at
+          ? ` • ${Fmt.formatDateTime(item.verified_at)}`
+          : "";
+        if (item.verify_status === "corrupt") {
+          const count = Number(item.verify_error_count || 0);
+          const errPart =
+            count > 0 ? `${count} ${count === 1 ? "error" : "errors"}` : "errors found";
+          return `Corrupt (${errPart} · ${modeLabel})${timePart}`;
+        }
+        return `Verified OK (${modeLabel})${timePart}`;
+      },
+
       async openMoveOtherFileModal(otherFile) {
         if (!otherFile || !otherFile.filepath) return;
         await this._openFolderPickerWithConfig({
@@ -6777,6 +6925,10 @@
           } else if (action === "copy") {
             this.openCopyFilesModal([menu.file.id], {
               initialPath: menu.file.folder,
+            });
+          } else if (action === "verify") {
+            this.openVerifyFilesModal([menu.file.id], {
+              title: menu.file.filename,
             });
           } else if (action === "rescan") {
             this.rescanSingleFile(menu.file);

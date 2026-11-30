@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS media_files (
     has_ac3_eac3 INTEGER NOT NULL DEFAULT 0,
     has_cover_art INTEGER NOT NULL DEFAULT 0,
     scan_status TEXT NOT NULL DEFAULT 'ready',
+    verify_status TEXT,
+    verify_mode TEXT,
+    verify_error_count INTEGER,
+    verified_at TEXT,
     raw_json TEXT NOT NULL,
     scanned_at TEXT NOT NULL
 );
@@ -153,6 +157,14 @@ class DatabaseManager:
             conn.execute("ALTER TABLE media_files ADD COLUMN video_dynamic_range TEXT")
         if "video_dv_profile" not in media_cols:
             conn.execute("ALTER TABLE media_files ADD COLUMN video_dv_profile TEXT")
+        if "verify_status" not in media_cols:
+            conn.execute("ALTER TABLE media_files ADD COLUMN verify_status TEXT")
+        if "verify_mode" not in media_cols:
+            conn.execute("ALTER TABLE media_files ADD COLUMN verify_mode TEXT")
+        if "verify_error_count" not in media_cols:
+            conn.execute("ALTER TABLE media_files ADD COLUMN verify_error_count INTEGER")
+        if "verified_at" not in media_cols:
+            conn.execute("ALTER TABLE media_files ADD COLUMN verified_at TEXT")
         if "scan_status" not in media_cols:
             conn.execute(
                 "ALTER TABLE media_files ADD COLUMN scan_status TEXT NOT NULL DEFAULT 'ready'"

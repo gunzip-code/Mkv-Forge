@@ -20,6 +20,7 @@ from app.models.schemas import (
     FilesCopyRequest,
     FilesDeleteRequest,
     FilesMoveRequest,
+    FilesVerifyRequest,
     JobConfig,
     JobItemResponse,
     MediaFileListItem,
@@ -322,6 +323,184 @@ async def copy_files(
             raise HTTPException(
                 status_code=results[0].status_code,
                 detail=results[0].error or "File copy failed",
+            )
+
+    body = BatchCopyEnqueueResponse(
+        enqueued=len(enqueued_jobs),
+        failed=failed,
+        batch_id=batch_id if len(enqueued_jobs) > 1 else None,
+        jobs=enqueued_jobs,
+        results=results,
+    )
+    return JSONResponse(
+        status_code=AppConstants.HTTP_ACCEPTED,
+        content=body.model_dump(),
+    )
+
+
+@router.post(
+    "/verify",
+    response_model=BatchCopyEnqueueResponse,
+    status_code=AppConstants.HTTP_ACCEPTED,
+)
+async def verify_files(
+    request: Request,
+    payload: FilesVerifyRequest,
+) -> JSONResponse:
+    """Enqueue background Quick or Deep integrity verification jobs in the media lane."""
+    media_repo: MediaFileRepository = request.app.state.media_repo
+    job_repo: JobRepository = request.app.state.job_repo
+    job_worker: JobWorker = request.app.state.job_worker
+    settings = request.app.state.settings
+
+    deduped_ids = list(dict.fromkeys(payload.file_ids))
+    results: list[BatchFileOpItemResult] = []
+    valid_targets: list[tuple[int, str]] = []
+    failed = 0
+
+    for file_id in deduped_ids:
+        row = await asyncio.to_thread(media_repo.get_by_id, file_id)
+        if row is None:
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    ok=False,
+                    status_code=AppConstants.HTTP_NOT_FOUND,
+                    error=f"Media file {file_id} not found",
+                )
+            )
+            continue
+
+        rel_filepath = str(row["filepath"])
+        if (
+            str(row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
+            == AppConstants.FILE_SCAN_STATUS_SCANNING
+        ):
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_CONFLICT,
+                    error=f"Cannot verify {row['filename']} while metadata scan is in progress",
+                )
+            )
+            continue
+
+        active_job = await asyncio.to_thread(
+            job_repo.get_active_job_for_filepath, rel_filepath
+        )
+        if active_job is not None:
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_CONFLICT,
+                    error=f"Active or queued job exists for {row['filename']}",
+                )
+            )
+            continue
+
+        try:
+            src_path = await asyncio.to_thread(
+                safe_resolve_path, rel_filepath, settings.storage_dir
+            )
+        except PathSafetyError as exc:
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    error=str(exc),
+                )
+            )
+            continue
+
+        if not await asyncio.to_thread(src_path.is_file):
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_NOT_FOUND,
+                    error=f"File missing on disk: {rel_filepath}",
+                )
+            )
+            continue
+
+        valid_targets.append((file_id, rel_filepath))
+
+    created_by_user_id, created_by_name = extract_request_actor(request)
+    batch_id = (
+        f"{AppConstants.BATCH_ID_PREFIX}{uuid.uuid4().hex[:AppConstants.BATCH_ID_HEX_LEN]}"
+        if len(valid_targets) > 1
+        else None
+    )
+
+    enqueued_jobs: list[JobItemResponse] = []
+    verify_cfg = JobConfig(
+        operation=AppConstants.JOB_OP_VERIFY,
+        verify_mode=payload.mode,
+    )
+    for file_id, rel_filepath in valid_targets:
+        try:
+            job_row = await job_worker.enqueue_job(
+                filepath=rel_filepath,
+                config=verify_cfg,
+                created_by_user_id=created_by_user_id,
+                created_by_name=created_by_name,
+                batch_id=batch_id,
+            )
+            enqueued_jobs.append(_row_to_job_item(job_row))
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=True,
+                    status_code=AppConstants.HTTP_ACCEPTED,
+                )
+            )
+        except DuplicateJobError as exc:
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_CONFLICT,
+                    error=str(exc),
+                )
+            )
+        except PathSafetyError as exc:
+            failed += 1
+            results.append(
+                BatchFileOpItemResult(
+                    file_id=file_id,
+                    filepath=rel_filepath,
+                    ok=False,
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    error=str(exc),
+                )
+            )
+
+    if len(enqueued_jobs) == 0 and results:
+        if len(results) == 1 and not results[0].ok:
+            raise HTTPException(
+                status_code=results[0].status_code,
+                detail=results[0].error or "File verification enqueue failed",
+            )
+        codes = {item.status_code for item in results}
+        if len(codes) == 1:
+            raise HTTPException(
+                status_code=results[0].status_code,
+                detail=results[0].error or "File verification enqueue failed",
             )
 
     body = BatchCopyEnqueueResponse(

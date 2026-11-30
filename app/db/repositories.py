@@ -96,7 +96,8 @@ class MediaFileRepository:
     _LIST_COLUMNS: str = """
         id, filepath, folder, filename, size_bytes, mtime, duration_us,
         resolution, video_codec, video_dynamic_range, video_dv_profile, audio_summary_json, subtitle_count,
-        container_title, has_global_tags, has_aac_51, has_ac3_eac3, has_cover_art, scan_status, scanned_at
+        container_title, has_global_tags, has_aac_51, has_ac3_eac3, has_cover_art, scan_status,
+        verify_status, verify_mode, verify_error_count, verified_at, scanned_at
     """
 
     def __init__(self, db: DatabaseManager) -> None:
@@ -114,6 +115,7 @@ class MediaFileRepository:
             if record.has_cover_art is not None
             else has_image_attachment_in_raw_json(record.raw_json)
         )
+        tol = AppConstants.MTIME_TOLERANCE_SEC
         with self._db.connect() as conn:
             conn.execute(
                 """
@@ -142,6 +144,30 @@ class MediaFileRepository:
                     has_ac3_eac3 = excluded.has_ac3_eac3,
                     has_cover_art = excluded.has_cover_art,
                     scan_status = excluded.scan_status,
+                    verify_status = CASE
+                        WHEN ABS(media_files.mtime - excluded.mtime) <= ?
+                             AND media_files.size_bytes = excluded.size_bytes
+                        THEN media_files.verify_status
+                        ELSE NULL
+                    END,
+                    verify_mode = CASE
+                        WHEN ABS(media_files.mtime - excluded.mtime) <= ?
+                             AND media_files.size_bytes = excluded.size_bytes
+                        THEN media_files.verify_mode
+                        ELSE NULL
+                    END,
+                    verify_error_count = CASE
+                        WHEN ABS(media_files.mtime - excluded.mtime) <= ?
+                             AND media_files.size_bytes = excluded.size_bytes
+                        THEN media_files.verify_error_count
+                        ELSE NULL
+                    END,
+                    verified_at = CASE
+                        WHEN ABS(media_files.mtime - excluded.mtime) <= ?
+                             AND media_files.size_bytes = excluded.size_bytes
+                        THEN media_files.verified_at
+                        ELSE NULL
+                    END,
                     raw_json = excluded.raw_json,
                     scanned_at = excluded.scanned_at
                 """,
@@ -166,6 +192,10 @@ class MediaFileRepository:
                     scan_status,
                     record.raw_json,
                     record.scanned_at,
+                    tol,
+                    tol,
+                    tol,
+                    tol,
                 ),
             )
             row = conn.execute(
@@ -389,6 +419,8 @@ class MediaFileRepository:
                 (file_id,),
             )
             return cursor.rowcount > 0
+
+
 
     def update_file_location(
         self,
@@ -1511,6 +1543,52 @@ class MediaFileRepository:
             )
         return cursor.rowcount > 0
 
+    def update_verify_status(
+        self,
+        file_id: int,
+        *,
+        verify_status: str | None,
+        verify_mode: str | None,
+        verify_error_count: int | None,
+        verified_at: str | None,
+        expected_mtime: float | None = None,
+        expected_size_bytes: int | None = None,
+    ) -> bool:
+        """Persist integrity verification result with optional optimistic `(mtime, size)` guard."""
+        if (
+            verify_status is not None
+            and verify_status not in AppConstants.ALLOWED_VERIFY_STATUSES
+        ):
+            raise ValueError(f"Unsupported verify_status: {verify_status!r}")
+
+        where_clauses = ["id = ?"]
+        params: list[Any] = [
+            verify_status,
+            verify_mode,
+            verify_error_count,
+            verified_at,
+            file_id,
+        ]
+        if expected_mtime is not None:
+            where_clauses.append("ABS(mtime - ?) <= ?")
+            params.extend([float(expected_mtime), AppConstants.MTIME_TOLERANCE_SEC])
+        if expected_size_bytes is not None:
+            where_clauses.append("size_bytes = ?")
+            params.append(int(expected_size_bytes))
+
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                f"""
+                UPDATE media_files
+                SET verify_status = ?,
+                    verify_mode = ?,
+                    verify_error_count = ?,
+                    verified_at = ?
+                WHERE {" AND ".join(where_clauses)}
+                """,
+                tuple(params),
+            )
+        return cursor.rowcount > 0
 
 class JobRepository:
     """SQLite persistence and state transitions for queued/running/historical jobs."""
@@ -1781,6 +1859,8 @@ class JobRepository:
             )
             return cursor.rowcount > 0
 
+
+
     def mark_completed(
         self,
         job_id: str,
@@ -1848,6 +1928,8 @@ class JobRepository:
                 ),
             )
             return cursor.rowcount > 0
+
+
 
     def fail_stale_running_jobs(
         self,
@@ -1943,6 +2025,8 @@ class JobRepository:
                 ),
             )
             return cursor.rowcount > 0
+
+
 
     def clear_history(self) -> int:
         """Delete all terminal job history rows while preserving queued/running jobs."""
@@ -2126,6 +2210,7 @@ class TemplateRepository:
             return cursor.rowcount > 0
 
 
+
 class AuthRepository:
     """SQLite persistence for local users and hashed session tokens."""
 
@@ -2262,6 +2347,8 @@ class AuthRepository:
             )
             return cursor.rowcount > 0
 
+
+
     def get_user_preferences_json(self, user_id: int) -> str:
         """Return stored preferences_json for `user_id`, defaulting to '{}'."""
         with self._db.connect() as conn:
@@ -2282,6 +2369,8 @@ class AuthRepository:
             )
             return cursor.rowcount > 0
 
+
+
     def delete_user(self, user_id: int) -> bool:
         """Delete a non-anonymous user (cascading its sessions)."""
         with self._db.connect() as conn:
@@ -2290,6 +2379,8 @@ class AuthRepository:
                 (user_id,),
             )
             return cursor.rowcount > 0
+
+
 
     def create_session(
         self,
@@ -2446,6 +2537,7 @@ class AuthRepository:
                 (api_key_id, user_id),
             )
             return cursor.rowcount > 0
+
 
 
 def decode_warnings_json(raw_json: str | None) -> list[str]:

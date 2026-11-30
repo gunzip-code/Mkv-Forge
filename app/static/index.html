@@ -44,11 +44,11 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.7"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.4"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.5"></script>
@@ -62,7 +62,7 @@
   <script defer src="/static/js/batch.js?v=0.1.0-p19.5"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.8"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.12"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -553,7 +553,7 @@
                 <span x-cloak x-show="dashboard.watcher && dashboard.watcher.active" class="ui-status ui-status-ok"
                   :title="`Auto-watching /storage (${dashboard.watcher ? dashboard.watcher.mode : 'watch'})`">
                   <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
-                  <span>Live Watch</span>
+                  <span>Healthy</span>
                 </span>
                 <span x-cloak x-show="!hasLibraryEmptyState" class="ui-tag ui-num font-mono"
                   :title="isScanRunning ? `${scanProgress.scanned} / ${scanProgress.total} files` : (dashboard.stats.last_scan_status || 'Idle')">
@@ -1473,6 +1473,16 @@
                       <span>Copy…</span>
                     </button>
                     <button type="button" role="menuitem"
+                      @click="bulkActionsMenuOpen = false; openVerifyFilesModal(selectedFileIds)"
+                      class="ui-menu-item justify-start">
+                      <svg class="h-4 w-4 shrink-0 text-ink-muted" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path
+                          d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z">
+                        </path>
+                      </svg>
+                      <span>Verify…</span>
+                    </button>
+                    <button type="button" role="menuitem"
                       @click="bulkActionsMenuOpen = false; openMoveFilesModal(selectedFileIds)"
                       class="ui-menu-item justify-start">
                       <svg class="h-4 w-4 shrink-0 text-ink-muted" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -1633,6 +1643,12 @@
                         class="ui-status ui-status-err font-mono text-xs">
                         ↻ Retry
                       </button>
+                      <span x-cloak
+                        x-show="!isFileBusy(file) && !isFileScanning(file) && !isFileScanError(file) && file.verify_status === 'corrupt'"
+                        :title="formatVerifyStatusSummary(file)"
+                        class="ui-status ui-status-err font-mono text-xs">
+                        Corrupt
+                      </span>
                       <button x-cloak x-show="isFileBusy(file)" type="button" @click.stop="openJobsDrawer()"
                         :aria-label="`View processing progress for ${file.filename}`"
                         title="Processing in progress — click to view live drawer"
@@ -1817,6 +1833,10 @@
                         <span>Scan Failed</span>
                         <span>↻</span>
                       </button>
+                      <span x-cloak x-show="file.verify_status === 'corrupt'" class="ui-status ui-status-err"
+                        :title="formatVerifyStatusSummary(file)">
+                        Corrupt
+                      </span>
                       <span x-show="file.needs_conversion" class="ui-status ui-status-warn">
                         Needs Fix
                       </span>
@@ -1924,6 +1944,10 @@
                               <span>Scan Failed</span>
                               <span>↻</span>
                             </button>
+                            <span x-cloak x-show="file.verify_status === 'corrupt'" class="ui-status ui-status-err"
+                              :title="formatVerifyStatusSummary(file)">
+                              Corrupt
+                            </span>
                             <span x-show="file.needs_conversion" class="ui-status ui-status-warn">
                               Needs Fix
                             </span>
@@ -6632,8 +6656,9 @@
                   </div>
                   <p x-show="job.error_message" class="break-words text-xs text-[var(--color-status-err)]"
                     x-text="job.error_message"></p>
-                  <p x-show="job.warnings && job.warnings.length > 0" class="text-xs text-[var(--color-status-warn)]"
-                    x-text="`${job.warnings.length} mkvmerge warning(s)`"></p>
+                  <p x-show="job.warnings && job.warnings.length > 0" class="text-xs"
+                    :class="job.output_mode === 'verify' ? 'text-[var(--color-status-err)]' : 'text-[var(--color-status-warn)]'"
+                    x-text="job.output_mode === 'verify' ? job.warnings[0] : `${job.warnings.length} ${job.warnings.length === 1 ? 'warning' : 'warnings'}`"></p>
                 </div>
               </template>
             </div>
@@ -6781,6 +6806,21 @@
           </span>
         </button>
 
+        <!-- File-only Verify Integrity (Quick or Deep FFmpeg check in media lane) -->
+        <button type="button" role="menuitem" x-show="contextMenu && contextMenu.kind === 'file'"
+          @click="runContextMenuAction('verify')"
+          :disabled="isContextMenuFileBusy || isContextMenuFileScanning"
+          class="ui-menu-item">
+          <span class="flex items-center gap-2.5">
+            <svg class="h-4 w-4 shrink-0 text-ink-muted" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z">
+              </path>
+            </svg>
+            <span>Verify…</span>
+          </span>
+        </button>
+
         <!-- File-only Refresh / Re-scan (allowed on 'error' rows to retry!) -->
         <button type="button" role="menuitem" x-show="contextMenu && contextMenu.kind === 'file'"
           @click="runContextMenuAction('rescan')"
@@ -6890,6 +6930,12 @@
                     class="ui-tag ui-num cursor-pointer font-mono transition hover:border-default hover:text-accent"
                     title="Edit or add chapters"
                     x-text="`${infoModal.data.container.chapters_count} ${infoModal.data.container.chapters_count === 1 ? 'Chapter' : 'Chapters'}`"></button>
+                  <span x-show="infoModal.data.verify_status === 'ok'"
+                    class="ui-status ui-status-ok"
+                    :title="formatVerifyStatusSummary(infoModal.data)">Verified OK</span>
+                  <span x-show="infoModal.data.verify_status === 'corrupt'"
+                    class="ui-status ui-status-err"
+                    :title="formatVerifyStatusSummary(infoModal.data)">Corrupt</span>
                   <span x-show="infoModal.data.playback_profile_label && !infoModal.data.needs_fix"
                     class="ui-status ui-status-ok"
                     x-text="`Ready · ${infoModal.data.playback_profile_label}`"></span>
@@ -6911,7 +6957,7 @@
                       <div class="p-3.5 space-y-1.5 text-xs">
                         <div class="flex flex-wrap items-center gap-2">
                           <span class="ui-status shrink-0"
-                            :class="diag.severity === 'info' ? 'ui-status-info' : 'ui-status-warn'"
+                            :class="diag.severity === 'error' ? 'ui-status-err' : (diag.severity === 'info' ? 'ui-status-info' : 'ui-status-warn')"
                             x-text="diag.badge"></span>
                           <span class="min-w-0 font-semibold text-ink-primary break-words" x-text="diag.title"></span>
                         </div>
@@ -6981,6 +7027,12 @@
                       <dt class="text-xs font-medium text-ink-muted">Segment UID</dt>
                       <dd class="mt-0.5 break-all font-mono text-ink-muted"
                         x-text="infoModal.data.container.segment_uid"></dd>
+                    </div>
+                    <div x-show="infoModal.data.verify_status" class="min-w-0 sm:col-span-2">
+                      <dt class="text-xs font-medium text-ink-muted">File Integrity</dt>
+                      <dd class="mt-0.5 break-words font-mono"
+                        :class="infoModal.data.verify_status === 'corrupt' ? 'text-[var(--color-status-err)]' : 'text-[var(--color-status-ok)]'"
+                        x-text="formatVerifyStatusSummary(infoModal.data)"></dd>
                     </div>
                   </dl>
                 </section>
@@ -7205,9 +7257,83 @@
                 class="ui-btn ui-btn-secondary">
                 Chapters
               </button>
+              <button type="button"
+                @click="const target = infoModal.data; closeFileInfoModal(); openVerifyFilesModal([target.id], { title: target.filename });"
+                :disabled="isFileBusy(infoModal.data) || isFileScanning(infoModal.data)"
+                class="ui-btn ui-btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
+                Verify
+              </button>
             </div>
             <button type="button" @click="closeFileInfoModal()" class="ui-btn ui-btn-secondary ml-auto">
               Close
+            </button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- File Integrity Verification Mode Picker Modal (Quick vs Deep)       -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="verifyModal !== null"
+      class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-labelledby="verify-modal-title">
+      <div x-show="verifyModal !== null" x-transition.opacity @click="closeVerifyFilesModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="verifyModal">
+        <div x-show="verifyModal !== null" x-transition class="ui-sheet relative z-10 w-full max-w-md">
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle px-5 py-4">
+            <div class="min-w-0">
+              <h2 id="verify-modal-title" class="text-base font-semibold text-ink-primary">Verify File Integrity</h2>
+              <p class="mt-0.5 break-words font-mono text-xs text-ink-muted" x-text="verifyModal.title"></p>
+            </div>
+            <button type="button" @click="closeVerifyFilesModal()" :disabled="verifyModal.submitting"
+              aria-label="Close verify integrity modal"
+              class="ui-btn-icon shrink-0 text-ink-muted hover:text-ink-primary disabled:opacity-40">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z">
+                </path>
+              </svg>
+            </button>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto p-5 space-y-3">
+            <p class="text-xs text-ink-secondary">
+              Checks all video, audio, and subtitle streams without modifying the file or timestamps.
+            </p>
+            <div class="space-y-2.5" role="radiogroup" aria-label="Verification mode">
+              <template x-for="opt in (C.VERIFY ? C.VERIFY.OPTIONS : [])" :key="opt.id">
+                <label class="flex cursor-pointer items-start gap-3 rounded-ui-md border p-3.5 transition"
+                  :class="verifyModal.mode === opt.id ? 'border-accent bg-accent/10' : 'border-subtle bg-inset/40 hover:border-default'">
+                  <input type="radio" name="verify-mode" :value="opt.id" x-model="verifyModal.mode"
+                    :disabled="verifyModal.submitting"
+                    class="mt-0.5 h-4 w-4 shrink-0 border-default bg-surface text-accent focus:ring-accent" />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-medium text-ink-primary" x-text="opt.label"></span>
+                      <span class="ui-tag text-[11px]" x-text="opt.badge"></span>
+                    </div>
+                    <p class="mt-1 text-xs leading-relaxed text-ink-secondary break-words" x-text="opt.hint"></p>
+                  </div>
+                </label>
+              </template>
+            </div>
+            <div x-show="verifyModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)] break-words"
+              x-text="verifyModal.error"></div>
+          </div>
+
+          <div
+            class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal">
+            <button type="button" @click="closeVerifyFilesModal()" :disabled="verifyModal.submitting"
+              class="ui-btn ui-btn-secondary">
+              Cancel
+            </button>
+            <button type="button" @click="submitVerifyFiles()" :disabled="verifyModal.submitting"
+              class="ui-btn ui-btn-primary">
+              <span x-text="verifyModal.submitting ? 'Queuing…' : 'Start Verification'"></span>
             </button>
           </div>
         </div>

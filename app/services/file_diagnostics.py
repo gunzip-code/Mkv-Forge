@@ -102,6 +102,30 @@ def apply_file_diagnostics(
     updated_audio_tracks: list[DetailedTrackInfo] = []
     needs_fix = False
 
+    # Persistent corruption diagnostic from integrity verification (top priority)
+    if info.verify_status == AppConstants.VERIFY_STATUS_CORRUPT:
+        err_count = int(info.verify_error_count or 0)
+        mode_label = (
+            "Deep Decode"
+            if info.verify_mode == AppConstants.VERIFY_MODE_DEEP
+            else "Quick Check"
+        )
+        err_phrase = (
+            f"{err_count} {'error' if err_count == 1 else 'errors'} detected"
+            if err_count > 0
+            else "stream errors detected"
+        )
+        diagnostics.append(
+            MediaDiagnosticItem(
+                severity=AppConstants.DIAG_SEVERITY_ERROR,  # type: ignore[arg-type]
+                category=AppConstants.DIAG_CATEGORY_CONTAINER,  # type: ignore[arg-type]
+                badge="Corrupt",
+                title=f"Integrity check failed ({mode_label})",
+                detail=f"Last verification reported {err_phrase} while reading this media file.",
+                suggestion="Inspect the Verify job log in Jobs History or replace the file from a healthy source.",
+            )
+        )
+
     if profile is not None and profile_configured:
         needs_fix = evaluate_file_needs_conversion(info.audio_tracks, profile)
         for track in info.audio_tracks:

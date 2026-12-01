@@ -618,12 +618,117 @@
     return "detailed";
   }
 
+  const BCP47_TAG_RE =
+    /^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|\d{3}))?(?:-(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3}))*$/;
+
+  function isValidBcp47Tag(raw) {
+    if (!raw || typeof raw !== "string") return false;
+    const cleaned = raw.trim();
+    const maxLen = Number(EDITOR.BCP47_MAX_TAG_LEN || 35);
+    if (!cleaned || cleaned.length > maxLen) return false;
+    return BCP47_TAG_RE.test(cleaned);
+  }
+
+  function normalizeBcp47Tag(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!isValidBcp47Tag(cleaned)) return "";
+    const parts = cleaned.split("-");
+    const canonical = [parts[0].toLowerCase()];
+    for (let i = 1; i < parts.length; i += 1) {
+      const sub = parts[i];
+      if (sub.length === 4 && /^[A-Za-z]{4}$/.test(sub)) {
+        canonical.push(sub.charAt(0).toUpperCase() + sub.slice(1).toLowerCase());
+      } else if (sub.length === 2 && /^[A-Za-z]{2}$/.test(sub)) {
+        canonical.push(sub.toUpperCase());
+      } else {
+        canonical.push(sub.toLowerCase());
+      }
+    }
+    return canonical.join("-");
+  }
+
+  function hasRegionalSubtag(raw) {
+    if (!raw || typeof raw !== "string") return false;
+    const cleaned = raw.trim();
+    return cleaned.includes("-") && isValidBcp47Tag(cleaned);
+  }
+
+  function resolveEffectiveTrackLanguage(language, languageIetf) {
+    if (hasRegionalSubtag(languageIetf)) {
+      return normalizeBcp47Tag(languageIetf);
+    }
+    const legacy = String(language || "").trim();
+    if (legacy && isValidBcp47Tag(legacy)) {
+      return normalizeBcp47Tag(legacy);
+    }
+    const ietf = String(languageIetf || "").trim();
+    if (ietf && isValidBcp47Tag(ietf)) {
+      return normalizeBcp47Tag(ietf);
+    }
+    return EDITOR.DEFAULT_LANGUAGE;
+  }
+
   function resolveLanguageDisplayName(langCode) {
-    const code = String(langCode || "").trim().toLowerCase();
+    const cleaned = String(langCode || "").trim();
+    const code = cleaned.toLowerCase();
     if (!code || code === EDITOR.DEFAULT_LANGUAGE) return "";
     const mapped =
       EDITOR.LANGUAGE_DISPLAY_NAMES && EDITOR.LANGUAGE_DISPLAY_NAMES[code];
-    return mapped || code.toUpperCase();
+    if (mapped) return mapped;
+    if (cleaned.includes("-")) {
+      const parts = cleaned.split("-");
+      const baseCode = parts[0].toLowerCase();
+      const baseName =
+        (EDITOR.LANGUAGE_DISPLAY_NAMES && EDITOR.LANGUAGE_DISPLAY_NAMES[baseCode]) ||
+        baseCode.toUpperCase();
+      const suffix = parts
+        .slice(1)
+        .map((p) =>
+          p.length === 4 && /^[A-Za-z]{4}$/.test(p)
+            ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()
+            : p.length === 2 && /^[A-Za-z]{2}$/.test(p)
+              ? p.toUpperCase()
+              : p
+        )
+        .join("-");
+      return `${baseName} (${suffix})`;
+    }
+    return code.toUpperCase();
+  }
+
+  function getRegionalLanguageOptions() {
+    return Array.isArray(EDITOR.REGIONAL_LANGUAGE_OPTIONS)
+      ? EDITOR.REGIONAL_LANGUAGE_OPTIONS
+      : [];
+  }
+
+  function getStandardLanguageOptionsFor(...extraCodes) {
+    const baseOptions = Array.isArray(EDITOR.LANGUAGE_OPTIONS)
+      ? EDITOR.LANGUAGE_OPTIONS
+      : [];
+    const regionalOptions = getRegionalLanguageOptions();
+    const knownCodes = new Set([
+      ...baseOptions.map((opt) => String(opt.code).toLowerCase()),
+      ...regionalOptions.map((opt) => String(opt.code).toLowerCase()),
+    ]);
+    const prepended = [];
+
+    for (const raw of extraCodes) {
+      if (raw === null || raw === undefined) continue;
+      const code = String(raw).trim();
+      const lower = code.toLowerCase();
+      if (!code || knownCodes.has(lower)) continue;
+      knownCodes.add(lower);
+      const displayName = resolveLanguageDisplayName(code);
+      prepended.push({
+        code,
+        label: displayName && displayName !== code.toUpperCase()
+          ? `${displayName} (${code})`
+          : code,
+      });
+    }
+
+    return prepended.length > 0 ? [...prepended, ...baseOptions] : baseOptions;
   }
 
   function getLanguageOptionsFor(...extraCodes) {
@@ -638,12 +743,13 @@
       const code = String(raw).trim();
       if (!code || knownCodes.has(code)) continue;
       knownCodes.add(code);
-      const lower = code.toLowerCase();
-      const displayName =
-        EDITOR.LANGUAGE_DISPLAY_NAMES && EDITOR.LANGUAGE_DISPLAY_NAMES[lower];
+      const displayName = resolveLanguageDisplayName(code);
       prepended.push({
         code,
-        label: displayName ? `${displayName} (${code})` : code,
+        label:
+          displayName && displayName !== code.toUpperCase()
+            ? `${displayName} (${code})`
+            : code,
       });
     }
 
@@ -901,45 +1007,51 @@
 
     const editableTracks = (fileDetail.tracks || [])
       .filter((t) => EDITOR.SUPPORTED_TRACK_TYPES.includes(t.type))
-      .map((t) => ({
-        id: t.id,
-        type: t.type,
-        codec: t.codec || "",
-        codec_id: t.codec_id || null,
-        language: t.language || EDITOR.DEFAULT_LANGUAGE,
-        original_language: t.language || EDITOR.DEFAULT_LANGUAGE,
-        track_name: removeAllMetadata ? "" : (t.track_name || ""),
-        original_track_name: t.track_name || "",
-        default_track: Boolean(t.default_track),
-        original_default_track: Boolean(t.default_track),
-        forced_track: Boolean(t.forced_track),
-        original_forced_track: Boolean(t.forced_track),
-        flag_original: Boolean(t.flag_original),
-        original_flag_original: Boolean(t.flag_original),
-        flag_commentary: Boolean(t.flag_commentary),
-        original_flag_commentary: Boolean(t.flag_commentary),
-        flag_hearing_impaired: Boolean(t.flag_hearing_impaired),
-        original_flag_hearing_impaired: Boolean(t.flag_hearing_impaired),
-        flag_visual_impaired: Boolean(t.flag_visual_impaired),
-        original_flag_visual_impaired: Boolean(t.flag_visual_impaired),
-        audio_channels: t.audio_channels ?? null,
-        audio_index: t.audio_index ?? null,
-        subtitle_index: t.subtitle_index ?? null,
-        subtitle_format_kind: t.subtitle_format_kind || null,
-        convert_to_srt: false,
-        pixel_dimensions: t.pixel_dimensions || null,
-        minimum_timestamp_ns: Number(t.minimum_timestamp_ns || 0),
-        sync_delay_ms: Number(t.sync_delay_ms || 0),
-        size_bytes:
-          t.size_bytes !== null &&
-          t.size_bytes !== undefined &&
-          Number.isFinite(Number(t.size_bytes)) &&
-          Number(t.size_bytes) > 0
-            ? Number(t.size_bytes)
-            : null,
-        enabled: true,
-        flagsOpen: false,
-      }));
+      .map((t) => {
+        const effectiveLang = resolveEffectiveTrackLanguage(t.language, t.language_ietf);
+        return {
+          id: t.id,
+          type: t.type,
+          codec: t.codec || "",
+          codec_id: t.codec_id || null,
+          language: effectiveLang,
+          original_language: effectiveLang,
+          language_ietf: t.language_ietf || null,
+          track_name: removeAllMetadata ? "" : (t.track_name || ""),
+          original_track_name: t.track_name || "",
+          default_track: Boolean(t.default_track),
+          original_default_track: Boolean(t.default_track),
+          forced_track: Boolean(t.forced_track),
+          original_forced_track: Boolean(t.forced_track),
+          flag_original: Boolean(t.flag_original),
+          original_flag_original: Boolean(t.flag_original),
+          flag_commentary: Boolean(t.flag_commentary),
+          original_flag_commentary: Boolean(t.flag_commentary),
+          flag_hearing_impaired: Boolean(t.flag_hearing_impaired),
+          original_flag_hearing_impaired: Boolean(t.flag_hearing_impaired),
+          flag_visual_impaired: Boolean(t.flag_visual_impaired),
+          original_flag_visual_impaired: Boolean(t.flag_visual_impaired),
+          audio_channels: t.audio_channels ?? null,
+          audio_index: t.audio_index ?? null,
+          subtitle_index: t.subtitle_index ?? null,
+          subtitle_format_kind: t.subtitle_format_kind || null,
+          convert_to_srt: false,
+          pixel_dimensions: t.pixel_dimensions || null,
+          minimum_timestamp_ns: Number(t.minimum_timestamp_ns || 0),
+          sync_delay_ms: Number(t.sync_delay_ms || 0),
+          size_bytes:
+            t.size_bytes !== null &&
+            t.size_bytes !== undefined &&
+            Number.isFinite(Number(t.size_bytes)) &&
+            Number(t.size_bytes) > 0
+              ? Number(t.size_bytes)
+              : null,
+          enabled: true,
+          flagsOpen: false,
+          customLangInput: "",
+          customLangError: null,
+        };
+      });
 
     const initialOrderIds = editableTracks.map((t) => t.id);
     const initialTitle = fileDetail.container_title || "";
@@ -1590,19 +1702,6 @@
     ) {
       return false;
     }
-    if (
-      editorState.stripGlobalTags ||
-      editorState.stripTrackTags ||
-      editorState.stripAttachments
-    ) {
-      return false;
-    }
-    if (
-      Array.isArray(editorState.attachments) &&
-      editorState.attachments.some((att) => !att.enabled)
-    ) {
-      return false;
-    }
     if (!Array.isArray(editorState.tracks) || editorState.tracks.length === 0) {
       return false;
     }
@@ -1617,6 +1716,14 @@
       return false;
     }
     return true;
+  }
+
+  function willInstantEditDeleteAttachments(editorState, fileDetail) {
+    if (!isInstantHeaderEditEligible(editorState, fileDetail)) return false;
+    const atts = Array.isArray(editorState.attachments) ? editorState.attachments : [];
+    const hasAttachments = atts.length > 0 || Number(fileDetail.attachments_count || 0) > 0;
+    if (!hasAttachments) return false;
+    return Boolean(editorState.stripAttachments) || atts.some((att) => !att.enabled);
   }
 
   function buildPendingSummary(editorState, fileDetail) {
@@ -2009,7 +2116,13 @@
     getRecommendedAddAudioOptions,
     buildDefaultAudioTitle,
     resolveAudioDynamicsShortLabel,
+    isValidBcp47Tag,
+    normalizeBcp47Tag,
+    hasRegionalSubtag,
+    resolveEffectiveTrackLanguage,
     resolveLanguageDisplayName,
+    getStandardLanguageOptionsFor,
+    getRegionalLanguageOptions,
     getLanguageOptionsFor,
     buildDefaultExternalTitle,
     isAac51Track,
@@ -2040,6 +2153,7 @@
     countAdvancedActiveOptions,
     hasPendingChanges,
     isInstantHeaderEditEligible,
+    willInstantEditDeleteAttachments,
     buildPendingSummary,
     formatTrackBadge,
     getSmartFillPreview,

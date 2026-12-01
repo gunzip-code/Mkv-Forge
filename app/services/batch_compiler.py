@@ -35,6 +35,13 @@ from app.services.ffmpeg_runner import (
 )
 from app.services.job_summary import summarize_job_changes
 from app.services.probe_parser import parse_mkvmerge_json
+from app.utils.language_tags import (
+    extract_base_iso639_2,
+    has_regional_subtag,
+    normalize_bcp47_language_tag,
+    resolve_effective_track_language,
+    resolve_language_display_name,
+)
 from app.utils.paths import PathSafetyError, safe_resolve_path
 
 _COMMENTARY_OR_AD_RE = re.compile(
@@ -196,13 +203,8 @@ def render_batch_output_filename(
 
 
 def normalize_lang_code(raw_lang: str | None) -> str:
-    """Normalize an ISO-639 language code (`en` -> `eng`, empty/None -> `und`)."""
-    if not raw_lang:
-        return AppConstants.DEFAULT_LANGUAGE
-    cleaned = raw_lang.strip().lower()
-    if cleaned in ("", "und", "null", "unknown", "none"):
-        return AppConstants.DEFAULT_LANGUAGE
-    return AppConstants.ISO_LANG_ALIAS_MAP.get(cleaned, cleaned)
+    """Normalize an ISO-639 or regional BCP-47 tag (`en` / `es-419` -> `eng` / `spa`, empty -> `und`)."""
+    return extract_base_iso639_2(raw_lang)
 
 
 def is_commentary_or_description_track(track_name: str | None) -> bool:
@@ -233,14 +235,8 @@ def format_channel_label(channels: int | None) -> str:
 
 
 def _language_display_name(raw_lang: str | None) -> str:
-    """Return human-readable language name (e.g. 'English') or uppercase code when unknown."""
-    code = (raw_lang or "").strip().lower()
-    if not code or code == AppConstants.DEFAULT_LANGUAGE:
-        return ""
-    label = AppConstants.LANGUAGE_DISPLAY_LABELS.get(code)
-    if label:
-        return label.split(" (", 1)[0].strip()
-    return code.upper()
+    """Return human-readable language name (e.g. 'English', 'Spanish (Latin America)') or uppercase code."""
+    return resolve_language_display_name(raw_lang)
 
 
 def format_smart_track_badge(
@@ -549,8 +545,11 @@ def _short_audio_codec_label(codec: str | None) -> str:
 
 
 def _resolve_retag_target_language(rule: BatchTrackFilterRule) -> str:
-    """Return normalized retag target language (`und` means no retag)."""
-    return normalize_lang_code(rule.retag_und_target_language)
+    """Return normalized retag target language (`und` means no retag; preserves regional BCP-47)."""
+    raw = (rule.retag_und_target_language or "").strip()
+    if has_regional_subtag(raw):
+        return normalize_bcp47_language_tag(raw)
+    return normalize_lang_code(raw)
 
 
 def compile_batch_rule_for_file(
@@ -644,23 +643,29 @@ def compile_batch_rule_for_file(
     )
 
     source_audio_summary: str | None = None
-    if primary_audio is not None:
-        ch_lbl = format_channel_label(primary_audio.audio_channels)
-        lang_lbl = primary_audio.language or AppConstants.DEFAULT_LANGUAGE
-        source_audio_summary = (
-            f"Track #{primary_audio.id} ({primary_audio.codec} {ch_lbl} • {lang_lbl})"
-        )
-
     primary_orig_lang = (
-        (primary_audio.language or AppConstants.DEFAULT_LANGUAGE)
+        resolve_effective_track_language(
+            primary_audio.language, primary_audio.language_ietf
+        )
         if primary_audio is not None
         else AppConstants.DEFAULT_LANGUAGE
     )
+    if primary_audio is not None:
+        ch_lbl = format_channel_label(primary_audio.audio_channels)
+        source_audio_summary = (
+            f"Track #{primary_audio.id} ({primary_audio.codec} {ch_lbl} • {primary_orig_lang})"
+        )
+
     primary_norm_lang = normalize_lang_code(primary_orig_lang)
     can_retag_primary = (
         primary_audio is not None
         and retag_target_lang != AppConstants.DEFAULT_LANGUAGE
-        and primary_norm_lang != retag_target_lang
+        and (
+            primary_orig_lang.lower() != retag_target_lang.lower()
+            if has_regional_subtag(retag_target_lang)
+            or has_regional_subtag(primary_orig_lang)
+            else primary_norm_lang != retag_target_lang
+        )
     )
     default_retag_und = bool(
         rule.track_filter.retag_und_audio_to_preferred and can_retag_primary
@@ -849,7 +854,7 @@ def compile_batch_rule_for_file(
     if should_convert_audio and primary_audio is not None:
         effective_drop_source_track = primary_audio.id not in surviving_audio_ids
         src_channels = int(primary_audio.audio_channels or 0) or AppConstants.MAX_DOLBY_CHANNELS
-        out_lang = primary_audio.language or AppConstants.DEFAULT_LANGUAGE
+        out_lang = primary_orig_lang
         if effective_retag_und:
             out_lang = retag_target_lang
 
@@ -967,7 +972,7 @@ def compile_batch_rule_for_file(
     effective_audio_lang_by_id: dict[int, str] = {}
 
     for t in all_tracks:
-        orig_lang = t.language or AppConstants.DEFAULT_LANGUAGE
+        orig_lang = resolve_effective_track_language(t.language, t.language_ietf)
         new_lang = orig_lang
         enabled = True
         effective_default = bool(t.default_track)

@@ -7,6 +7,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.config import AppConstants
+from app.utils.language_tags import (
+    normalize_bcp47_language_tag,
+    validate_optional_language_tag,
+)
 
 
 def _normalize_audio_language_code(value: object) -> str:
@@ -965,6 +969,14 @@ class AudioConversionConfig(BaseModel):
     set_as_default: bool = True
     drop_source_track: bool = False
 
+    @field_validator("language")
+    @classmethod
+    def _validate_audio_language(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return AppConstants.DEFAULT_LANGUAGE
+        return normalize_bcp47_language_tag(cleaned)
+
     @model_validator(mode="after")
     def _validate_audio_matrix_constraints(self) -> "AudioConversionConfig":
         if not self.enabled:
@@ -1019,6 +1031,11 @@ class TrackEditConfig(BaseModel):
     flag_visual_impaired: bool | None = None
     convert_to_srt: bool = False
 
+    @field_validator("language")
+    @classmethod
+    def _validate_track_language(cls, value: str | None) -> str | None:
+        return validate_optional_language_tag(value)
+
     @model_validator(mode="after")
     def _validate_subtitle_conversion(self) -> "TrackEditConfig":
         if self.convert_to_srt:
@@ -1055,6 +1072,11 @@ class ExternalTrackConfig(BaseModel):
     )
     order_index: int | None = Field(default=None, ge=0)
     convert_to_srt: bool = False
+
+    @field_validator("language")
+    @classmethod
+    def _validate_external_language(cls, value: str | None) -> str | None:
+        return validate_optional_language_tag(value)
 
     @model_validator(mode="after")
     def _validate_source_locator(self) -> "ExternalTrackConfig":
@@ -1628,12 +1650,12 @@ class BatchTrackFilterRule(BaseModel):
     retag_und_target_language: str = Field(
         default=AppConstants.DEFAULT_LANGUAGE,
         min_length=2,
-        max_length=16,
+        max_length=AppConstants.BCP47_MAX_TAG_LEN,
     )
     preferred_language: str = Field(
         default=AppConstants.DEFAULT_PREFERRED_LANGUAGE,
         min_length=2,
-        max_length=16,
+        max_length=AppConstants.BCP47_MAX_TAG_LEN,
     )
     keep_audio_mode: Literal["all", "preferred_only"] = (
         AppConstants.BATCH_KEEP_TRACKS_ALL  # type: ignore[assignment]
@@ -1644,6 +1666,11 @@ class BatchTrackFilterRule(BaseModel):
     )
     keep_subtitle_languages: list[str] = Field(default_factory=list)
     convert_styled_subs_to_srt: bool = False
+
+    @field_validator("retag_und_target_language")
+    @classmethod
+    def _validate_retag_target_language(cls, value: str) -> str:
+        return normalize_bcp47_language_tag(value)
 
 
 class BatchRenameRule(BaseModel):

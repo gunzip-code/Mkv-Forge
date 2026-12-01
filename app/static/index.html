@@ -44,14 +44,14 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.14"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/api.js?v=0.1.0-p19.13"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
-  <script defer src="/static/js/editor.js?v=0.1.0-p19.13"></script>
+  <script defer src="/static/js/editor.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
@@ -59,10 +59,10 @@
   <script defer src="/static/js/library_return.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/playback_profile.js?v=0.1.0-p18.23"></script>
   <script defer src="/static/js/test_media.js?v=0.1.0-p16.3"></script>
-  <script defer src="/static/js/batch.js?v=0.1.0-p19.13"></script>
+  <script defer src="/static/js/batch.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.15"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.16"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -2322,13 +2322,33 @@
                 <div class="ui-list-group">
                   <!-- Container Title Row -->
                   <div class="px-4 py-3.5 space-y-1.5">
-                    <label class="block text-xs font-medium text-ink-secondary">Container Title</label>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="block text-xs font-medium text-ink-secondary">Container Title</label>
+                      <span x-cloak x-show="editor.originalContainerTitle && editor.containerTitle === ''"
+                        class="ui-status ui-status-warn text-[11px]">
+                        Will be cleared
+                      </span>
+                    </div>
                     <div class="relative">
                       <input type="text" x-model="editor.containerTitle" placeholder="Leave empty to clear title"
                         class="ui-input h-10 pr-20 text-sm" />
                       <button type="button" x-show="editor.containerTitle.length > 0" @click="clearContainerTitle()"
                         class="ui-btn ui-btn-sm ui-btn-secondary absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[28px] px-2.5">
                         × Clear
+                      </button>
+                    </div>
+                    <div x-cloak x-show="editor.originalContainerTitle && editor.containerTitle === ''"
+                      class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-ink-muted">
+                      <span class="min-w-0 truncate">
+                        On disk:
+                        <span class="font-mono line-through text-ink-secondary"
+                          :title="editor.originalContainerTitle"
+                          x-text="editor.originalContainerTitle"></span>
+                      </span>
+                      <button type="button" @click="editor.containerTitle = editor.originalContainerTitle"
+                        aria-label="Restore original container title"
+                        class="shrink-0 font-medium text-accent transition hover:underline">
+                        Restore
                       </button>
                     </div>
                   </div>
@@ -2740,12 +2760,21 @@
                                   <select x-model="row.track.language"
                                     :aria-label="`Track ${row.track.id} language`"
                                     class="ui-select select-dark h-7 min-h-[28px] w-auto py-0.5 pl-2 font-mono text-xs">
-                                    <template
-                                      x-for="lang in Ed.getLanguageOptionsFor(row.track.language, row.track.original_language)"
-                                      :key="`trk-${row.track.id}-${lang.code}`">
-                                      <option :value="lang.code" :selected="lang.code === row.track.language"
-                                        :title="lang.label" x-text="lang.code"></option>
-                                    </template>
+                                    <optgroup label="Standard Languages">
+                                      <template
+                                        x-for="lang in Ed.getStandardLanguageOptionsFor(row.track.language, row.track.original_language)"
+                                        :key="`trk-std-${row.track.id}-${lang.code}`">
+                                        <option :value="lang.code" :selected="lang.code === row.track.language"
+                                          :title="lang.label" x-text="lang.code"></option>
+                                      </template>
+                                    </optgroup>
+                                    <optgroup label="Regional (BCP-47)">
+                                      <template x-for="lang in Ed.getRegionalLanguageOptions()"
+                                        :key="`trk-reg-${row.track.id}-${lang.code}`">
+                                        <option :value="lang.code" :selected="lang.code === row.track.language"
+                                          :title="lang.label" x-text="lang.code"></option>
+                                      </template>
+                                    </optgroup>
                                   </select>
                                   <button type="button" @click="toggleTrackFlagsDrawer(row.track)"
                                     :aria-expanded="row.track.flagsOpen ? 'true' : 'false'"
@@ -2771,11 +2800,26 @@
                                   × Clear
                                 </button>
                               </div>
-                              <div x-show="row.track.enabled && !row.isDroppedByAudioFix" class="flex justify-end">
+                              <div x-show="row.track.enabled && !row.isDroppedByAudioFix"
+                                class="flex flex-wrap items-center justify-between gap-2">
+                                <div x-cloak x-show="row.track.original_track_name && !row.track.track_name"
+                                  class="flex min-w-0 flex-1 items-center gap-2 text-xs text-ink-muted">
+                                  <span class="min-w-0 truncate">
+                                    On disk:
+                                    <span class="font-mono line-through text-ink-secondary"
+                                      :title="row.track.original_track_name"
+                                      x-text="row.track.original_track_name"></span>
+                                  </span>
+                                  <button type="button" @click="row.track.track_name = row.track.original_track_name"
+                                    :aria-label="`Restore track ${row.track.id} original name`"
+                                    class="shrink-0 font-medium text-accent transition hover:underline">
+                                    Restore
+                                  </button>
+                                </div>
                                 <button type="button" @click="sanitizeTrackMetadata(row.track)"
                                   :disabled="row.track.track_name === formatTrackBadgeForUser(row.track)"
                                   :aria-label="`Smart fill track ${row.track.id} name`"
-                                  class="py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none disabled:cursor-default disabled:text-ink-muted disabled:no-underline">
+                                  class="ml-auto py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none disabled:cursor-default disabled:text-ink-muted disabled:no-underline">
                                   Smart fill
                                 </button>
                               </div>
@@ -2835,6 +2879,24 @@
                                   :class="row.track.flag_visual_impaired ? 'ui-status-info' : 'border-subtle bg-inset text-ink-muted hover:text-ink-primary'">
                                   AD
                                 </button>
+
+                                <!-- Optional Custom BCP-47 Regional Language Tag -->
+                                <div class="mt-1 flex w-full flex-wrap items-center gap-1.5 border-t border-subtle/60 pt-2">
+                                  <span class="text-xs text-ink-muted">Custom BCP-47:</span>
+                                  <input type="text" x-model="row.track.customLangInput"
+                                    @input="row.track.customLangError = null"
+                                    @keydown.enter.prevent="applyCustomTrackLanguage(row.track)"
+                                    placeholder="e.g. es-419, pt-BR, zh-Hans"
+                                    :aria-label="`Custom BCP-47 language tag for track ${row.track.id}`"
+                                    class="ui-input min-h-[28px] min-w-[140px] flex-1 py-1 font-mono text-xs" />
+                                  <button type="button" @click="applyCustomTrackLanguage(row.track)"
+                                    class="ui-btn ui-btn-sm ui-btn-secondary min-h-[28px] px-2.5 text-xs">
+                                    Set Tag
+                                  </button>
+                                  <p x-cloak x-show="row.track.customLangError"
+                                    class="w-full text-xs text-[var(--color-status-err)]"
+                                    x-text="row.track.customLangError"></p>
+                                </div>
                               </div>
                             </div>
 
@@ -3083,10 +3145,14 @@
                       <p class="truncate text-xs font-medium text-ink-primary" :title="editorPendingSummary"
                         x-text="editorPendingSummary"></p>
                       <span x-cloak x-show="editorIsInstantHeaderEdit" class="ui-status ui-status-ok shrink-0 text-[11px]"
-                        title="Uses mkvpropedit to update MKV headers in place without rewriting the file">
+                        title="Uses mkvpropedit to update MKV headers, tags, and attachments in place without rewriting the file">
                         Instant Edit (&lt;1s · no rewrite)
                       </span>
                     </div>
+                    <p x-cloak x-show="editorInstantEditDeletesAttachments"
+                      class="mt-0.5 truncate text-xs text-ink-muted">
+                      Attachments are removed in place (Void padding) — enable Rebuild container in Advanced to reclaim disk space.
+                    </p>
                     <p x-show="editorIsMp4 && editor && editor.outputMode === C.EDITOR.OUTPUT_REPLACE"
                       class="mt-0.5 truncate text-xs text-[var(--color-status-warn)]">
                       Writes <strong class="font-mono font-semibold" x-text="editorOutputPreview.targetFilename"></strong> •
@@ -5482,11 +5548,20 @@
                   <label class="block text-xs font-medium text-ink-secondary">Language</label>
                   <select x-model="addAudioDraft.language" @change="onDraftLanguageChange()"
                     class="ui-select select-dark mt-1.5 font-mono text-xs">
-                    <template x-for="lang in Ed.getLanguageOptionsFor(addAudioDraft.language)"
-                      :key="`draft-${lang.code}`">
-                      <option :value="lang.code" :selected="lang.code === addAudioDraft.language" x-text="lang.label">
-                      </option>
-                    </template>
+                    <optgroup label="Standard Languages">
+                      <template x-for="lang in Ed.getStandardLanguageOptionsFor(addAudioDraft.language)"
+                        :key="`draft-std-${lang.code}`">
+                        <option :value="lang.code" :selected="lang.code === addAudioDraft.language" x-text="lang.label">
+                        </option>
+                      </template>
+                    </optgroup>
+                    <optgroup label="Regional (BCP-47)">
+                      <template x-for="lang in Ed.getRegionalLanguageOptions()"
+                        :key="`draft-reg-${lang.code}`">
+                        <option :value="lang.code" :selected="lang.code === addAudioDraft.language" x-text="lang.label">
+                        </option>
+                      </template>
+                    </optgroup>
                   </select>
                 </div>
               </div>
@@ -5730,11 +5805,20 @@
                 <label class="block text-xs font-medium text-ink-secondary">Language</label>
                 <select x-model="importTrackModal.language" @change="onImportLanguageChange()"
                   class="ui-select select-dark mt-1.5 text-xs">
-                  <template x-for="lang in Ed.getLanguageOptionsFor(importTrackModal.language)"
-                    :key="`implang-${lang.code}`">
-                    <option :value="lang.code" :selected="lang.code === importTrackModal.language" x-text="lang.label">
-                    </option>
-                  </template>
+                  <optgroup label="Standard Languages">
+                    <template x-for="lang in Ed.getStandardLanguageOptionsFor(importTrackModal.language)"
+                      :key="`implang-std-${lang.code}`">
+                      <option :value="lang.code" :selected="lang.code === importTrackModal.language" x-text="lang.label">
+                      </option>
+                    </template>
+                  </optgroup>
+                  <optgroup label="Regional (BCP-47)">
+                    <template x-for="lang in Ed.getRegionalLanguageOptions()"
+                      :key="`implang-reg-${lang.code}`">
+                      <option :value="lang.code" :selected="lang.code === importTrackModal.language" x-text="lang.label">
+                      </option>
+                    </template>
+                  </optgroup>
                 </select>
               </div>
             </div>

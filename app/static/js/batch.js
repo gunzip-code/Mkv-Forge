@@ -262,10 +262,16 @@
     const standardOptions = Array.isArray(EDITOR.LANGUAGE_OPTIONS)
       ? EDITOR.LANGUAGE_OPTIONS
       : [];
+    const regionalOptions = Array.isArray(EDITOR.REGIONAL_LANGUAGE_OPTIONS)
+      ? EDITOR.REGIONAL_LANGUAGE_OPTIONS
+      : [];
     const labelByCode = {};
-    for (const opt of standardOptions) {
+    const canonicalByLower = {};
+    for (const opt of [...standardOptions, ...regionalOptions]) {
       if (opt && opt.code) {
-        labelByCode[String(opt.code).toLowerCase()] = opt.label;
+        const lower = String(opt.code).toLowerCase();
+        labelByCode[lower] = opt.label;
+        canonicalByLower[lower] = opt.code;
       }
     }
 
@@ -273,12 +279,14 @@
     const seen = new Set([undCode]);
 
     const addCode = (rawCode, detectedHint) => {
-      const code = String(rawCode || "").trim().toLowerCase();
-      if (!code || seen.has(code)) return;
-      seen.add(code);
-      const baseLabel = labelByCode[code] || `${code.toUpperCase()} (${code})`;
+      const cleaned = String(rawCode || "").trim();
+      const lower = cleaned.toLowerCase();
+      if (!lower || seen.has(lower)) return;
+      seen.add(lower);
+      const canonicalCode = canonicalByLower[lower] || cleaned;
+      const baseLabel = labelByCode[lower] || `${canonicalCode} (${canonicalCode})`;
       result.push({
-        code,
+        code: canonicalCode,
         label: detectedHint ? `${baseLabel} • In batch` : baseLabel,
       });
     };
@@ -294,6 +302,12 @@
     }
 
     for (const opt of standardOptions) {
+      if (opt && opt.code) {
+        addCode(opt.code, false);
+      }
+    }
+
+    for (const opt of regionalOptions) {
       if (opt && opt.code) {
         addCode(opt.code, false);
       }

@@ -19,6 +19,10 @@ from app.services.processing_policy import (
     build_nice_preexec_fn,
     wrap_command_with_io_priority,
 )
+from app.utils.language_tags import (
+    is_valid_bcp47_language_tag,
+    normalize_bcp47_language_tag,
+)
 
 if TYPE_CHECKING:
     from app.db.repositories import JobRepository, MediaFileRepository
@@ -178,24 +182,24 @@ def format_sidecar_language_tag(
     language: str | None,
     language_ietf: str | None = None,
 ) -> str | None:
-    """Resolve a Jellyfin/Plex-friendly sidecar language tag (e.g. `en`, `hi`, `pt-BR`)."""
-    ietf = (language_ietf or "").strip()
-    if ietf and ietf.lower() != AppConstants.DEFAULT_LANGUAGE:
-        if "-" in ietf and _SAFE_LANG_TAG_RE.match(ietf):
-            parts = ietf.split("-")
-            base = parts[0].lower()
-            mapped_base = AppConstants.SUBTITLE_ISO639_2_TO_1_MAP.get(base, base)
+    """Resolve a Jellyfin/Plex-friendly sidecar language tag (e.g. `en`, `hi`, `es-419`, `pt-BR`)."""
+    for raw_candidate in (language_ietf, language):
+        candidate = (raw_candidate or "").strip()
+        if not candidate or candidate.lower() == AppConstants.DEFAULT_LANGUAGE:
+            continue
+        if not is_valid_bcp47_language_tag(candidate):
+            continue
+        canonical = normalize_bcp47_language_tag(candidate)
+        if "-" in canonical:
+            parts = canonical.split("-")
+            mapped_base = AppConstants.SUBTITLE_ISO639_2_TO_1_MAP.get(
+                parts[0].lower(), parts[0].lower()
+            )
             return "-".join([mapped_base, *parts[1:]])
-        ietf_lower = ietf.lower()
-        if _SAFE_LANG_TAG_RE.match(ietf_lower):
-            return AppConstants.SUBTITLE_ISO639_2_TO_1_MAP.get(ietf_lower, ietf_lower)
-
-    lang = (language or "").strip().lower()
-    if not lang or lang == AppConstants.DEFAULT_LANGUAGE:
-        return None
-    if not _SAFE_LANG_TAG_RE.match(lang):
-        return None
-    return AppConstants.SUBTITLE_ISO639_2_TO_1_MAP.get(lang, lang)
+        return AppConstants.SUBTITLE_ISO639_2_TO_1_MAP.get(
+            canonical.lower(), canonical.lower()
+        )
+    return None
 
 
 def build_sidecar_srt_path(

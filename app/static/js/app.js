@@ -2812,6 +2812,10 @@
         return Ed.isInstantHeaderEditEligible(this.editor, this.editorFile);
       },
 
+      get editorInstantEditDeletesAttachments() {
+        return Ed.willInstantEditDeleteAttachments(this.editor, this.editorFile);
+      },
+
       get editorAdvancedActiveCount() {
         return Ed.countAdvancedActiveOptions(this.editor, this.editorFile);
       },
@@ -2830,6 +2834,23 @@
       toggleTrackFlagsDrawer(track) {
         if (!track || !track.enabled) return;
         track.flagsOpen = !track.flagsOpen;
+      },
+
+      applyCustomTrackLanguage(track) {
+        if (!track || !track.enabled) return;
+        const raw = String(track.customLangInput || "").trim();
+        if (!raw) {
+          track.customLangError = "Enter a BCP-47 tag (e.g. es-419, pt-BR, zh-Hans, en-IN).";
+          return;
+        }
+        if (!Ed.isValidBcp47Tag(raw)) {
+          track.customLangError =
+            "Invalid BCP-47 tag — use ISO-639 + optional script/region (e.g. es-419, pt-BR, zh-Hans).";
+          return;
+        }
+        track.language = Ed.normalizeBcp47Tag(raw);
+        track.customLangInput = "";
+        track.customLangError = null;
       },
 
       _resolveScrollBehavior() {

@@ -190,7 +190,7 @@ class TestIndexHtmlStructure:
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
         assert "/static/css/app.css?v=0.1.0-p19.1" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.14" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.15" in html
         assert "/static/js/api.js?v=0.1.0-p19.13" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.1" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.8" in html
@@ -198,9 +198,9 @@ class TestIndexHtmlStructure:
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
-        assert "/static/js/editor.js?v=0.1.0-p19.13" in html
-        assert "/static/js/app.js?v=0.1.0-p19.15" in html
-        assert "/static/js/batch.js?v=0.1.0-p19.13" in html
+        assert "/static/js/editor.js?v=0.1.0-p19.14" in html
+        assert "/static/js/app.js?v=0.1.0-p19.16" in html
+        assert "/static/js/batch.js?v=0.1.0-p19.14" in html
         assert html.index(
             "/static/js/job_lanes.js") < html.index("/static/js/app.js")
         assert html.index(
@@ -496,10 +496,11 @@ class TestIndexHtmlStructure:
         )
 
         # Every track/modal/settings language dropdown preserves arbitrary ISO 639-2/B & BCP-47 codes
-        assert "Ed.getLanguageOptionsFor(row.track.language, row.track.original_language)" in html
+        assert "Ed.getStandardLanguageOptionsFor(row.track.language, row.track.original_language)" in html
+        assert "Ed.getRegionalLanguageOptions()" in html
         assert "Ed.getLanguageOptionsFor(userSettings.preferred_language)" in html
-        assert "Ed.getLanguageOptionsFor(addAudioDraft.language)" in html
-        assert "Ed.getLanguageOptionsFor(importTrackModal.language)" in html
+        assert "Ed.getStandardLanguageOptionsFor(addAudioDraft.language)" in html
+        assert "Ed.getStandardLanguageOptionsFor(importTrackModal.language)" in html
         assert "x-for=\"lang in C.EDITOR.LANGUAGE_OPTIONS\"" not in html
 
     def test_phase_c5_chapters_sheet_entry_points_and_serial_frame_guardrails(self) -> None:

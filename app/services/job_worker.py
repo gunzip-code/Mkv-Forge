@@ -15,7 +15,7 @@ from typing import Any
 
 from app.config import AppConstants, Settings
 from app.db.repositories import JobRepository, MediaFileRepository
-from app.models.schemas import JobConfig, ParsedTrackInfo
+from app.models.schemas import AttachmentInfo, JobConfig, ParsedTrackInfo
 from app.services.file_copy_runner import execute_file_copy
 from app.services.folder_sync import FolderReconcileCache
 from app.services.library_events import LibraryEventBroker
@@ -760,14 +760,17 @@ class JobWorker:
                     self._resolve_chapter_language
                 )
                 source_tracks: list[ParsedTrackInfo] | None = None
+                source_attachments: list[AttachmentInfo] | None = None
                 if media_row is not None and media_row.get("raw_json"):
                     try:
                         parsed_probe = parse_mkvmerge_json(
                             json.loads(str(media_row["raw_json"]))
                         )
                         source_tracks = parsed_probe.tracks
+                        source_attachments = list(parsed_probe.attachments)
                     except Exception:
                         source_tracks = None
+                        source_attachments = None
 
                 result = await execute_two_stage_pipeline(
                     source_path,
@@ -780,6 +783,7 @@ class JobWorker:
                     folder_cache=self._folder_cache,
                     processing_policy=processing_policy,
                     source_tracks=source_tracks,
+                    source_attachments=source_attachments,
                     chapter_language=chapter_language,
                     on_stage=_on_stage,
                     on_progress=_on_progress,

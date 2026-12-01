@@ -15,6 +15,7 @@ from typing import Callable, Sequence
 from app.config import AppConstants
 from app.db.repositories import MediaFileRepository
 from app.models.schemas import (
+    AttachmentInfo,
     ChapterEntry,
     ExternalTrackConfig,
     JobConfig,
@@ -53,6 +54,7 @@ from app.services.upload_service import (
     UploadService,
     extract_upload_ids_from_tracks,
 )
+from app.utils.language_tags import extract_mkvtoolnix_language_error
 from app.utils.paths import (
     build_temp_audio_path,
     build_temp_remux_path,
@@ -265,6 +267,9 @@ async def run_mkvmerge_remux(
         AppConstants.MKVMERGE_EXIT_OK,
         AppConstants.MKVMERGE_EXIT_WARNINGS,
     ):
+        lang_err = extract_mkvtoolnix_language_error(log_lines)
+        if lang_err is not None:
+            raise MkvMergeError(lang_err)
         tail = " | ".join(log_lines[-3:])[: AppConstants.MAX_ERROR_EXCERPT_LEN]
         raise MkvMergeError(
             f"mkvmerge failed with exit code {exit_code}"
@@ -427,6 +432,7 @@ async def execute_two_stage_pipeline(
     folder_cache: FolderReconcileCache | None = None,
     processing_policy: ProcessingRuntimePolicy | None = None,
     source_tracks: list[ParsedTrackInfo] | None = None,
+    source_attachments: Sequence[AttachmentInfo] | None = None,
     chapter_language: str = AppConstants.CHAPTER_DEFAULT_LANGUAGE,
     on_stage: StageCallback | None = None,
     on_progress: ProgressCallback | None = None,
@@ -458,6 +464,7 @@ async def execute_two_stage_pipeline(
             source_path,
             config,
             source_tracks=source_tracks,
+            source_attachments=source_attachments,
         )
         if instant_ok:
             if on_stage is not None:
@@ -470,6 +477,7 @@ async def execute_two_stage_pipeline(
                 source_path,
                 config,
                 source_tracks=source_tracks,
+                source_attachments=source_attachments,
                 chapters_xml_path=temp_chapters_path,
                 nice_increment=policy.nice_increment,
                 use_ionice_idle=policy.use_ionice_idle,

@@ -10,11 +10,15 @@ import shutil
 from typing import Any, Callable, Sequence
 
 from app.config import AppConstants
-from app.models.schemas import JobConfig, ParsedTrackInfo
+from app.models.schemas import AttachmentInfo, JobConfig, ParsedTrackInfo
 from app.services.ffmpeg_runner import LogCallback, ProcessCallback
 from app.services.processing_policy import (
     build_nice_preexec_fn,
     wrap_command_with_io_priority,
+)
+from app.utils.language_tags import (
+    extract_mkvtoolnix_language_error,
+    resolve_effective_track_language,
 )
 
 _EDITABLE_TRACK_TYPES: frozenset[str] = frozenset(
@@ -51,20 +55,64 @@ def is_mkvpropedit_available() -> bool:
     return shutil.which(AppConstants.TOOL_MKVPROPEDIT) is not None
 
 
+def _resolve_attachments_to_delete(
+    config: JobConfig,
+    source_attachments: Sequence[AttachmentInfo] | None,
+) -> list[AttachmentInfo]:
+    """Return the subset of `source_attachments` that should be deleted in place."""
+    if not source_attachments:
+        return []
+    container = config.container
+    if container.strip_attachments or (
+        container.keep_attachment_ids is not None
+        and len(container.keep_attachment_ids) == 0
+    ):
+        return list(source_attachments)
+    if container.keep_attachment_ids is not None:
+        keep_ids = set(container.keep_attachment_ids)
+        return [att for att in source_attachments if att.id not in keep_ids]
+    return []
+
+
+def _append_delete_attachment_args(
+    argv: list[str],
+    attachments_to_delete: Sequence[AttachmentInfo],
+) -> None:
+    """Append `--delete-attachment` flags immune to 1-based index renumbering.
+
+    Attachments without a valid positive UID are deleted first in strictly descending
+    numeric ID order so higher deletions never shift lower indices; UID-bearing
+    attachments are deleted via Matroska `=<uid>` selectors.
+    """
+    uid_selectors: list[str] = []
+    numeric_ids: list[int] = []
+    for att in attachments_to_delete:
+        uid_str = (att.uid or "").strip()
+        if uid_str.isdigit() and int(uid_str) > 0:
+            uid_selectors.append(f"={uid_str}")
+        else:
+            numeric_ids.append(int(att.id))
+
+    for att_id in sorted(set(numeric_ids), reverse=True):
+        argv.extend(["--delete-attachment", str(att_id)])
+    for uid_sel in uid_selectors:
+        argv.extend(["--delete-attachment", uid_sel])
+
+
 def can_use_instant_header_edit(
     source_path: Path,
     config: JobConfig,
     *,
     source_tracks: Sequence[ParsedTrackInfo] | None = None,
+    source_attachments: Sequence[AttachmentInfo] | None = None,
     binary_available: bool | None = None,
 ) -> tuple[bool, str | None]:
     """Return `(eligible, reason)` indicating whether `config` can safely use `mkvpropedit`.
 
-    Instant header editing is strictly limited to in-place `.mkv` Replace jobs where
-    no tracks are added, dropped, reordered, or transcoded and no tags or attachments
-    are stripped. Chapter additions, replacements, and clears (`--chapters <xml>` /
-    `--chapters ""`) are supported in-place in under a second with zero data loss and
-    100% behavioral parity with full remuxing.
+    Instant header editing supports in-place `.mkv` Replace jobs where no tracks are
+    added, dropped, reordered, or transcoded. Track headers, BCP-47 languages, flags,
+    chapters (`--chapters`), tag stripping (`--tags`), and full/selective attachment
+    removal (`--delete-attachment`) all execute in-place in under a second.
     """
     if not config.prefer_instant_edit:
         return False, "instant edit disabled by config"
@@ -85,13 +133,11 @@ def can_use_instant_header_edit(
         return False, "subtitle conversion to SRT requires full remux"
 
     container = config.container
-    if (
-        container.strip_global_tags
-        or container.strip_track_tags
-        or container.strip_attachments
-        or container.keep_attachment_ids is not None
-    ):
-        return False, "stripping tags or attachments requires full remux"
+    needs_attachment_deletion = bool(
+        container.strip_attachments or container.keep_attachment_ids is not None
+    )
+    if needs_attachment_deletion and source_attachments is None:
+        return False, "source attachment manifest unavailable for instant attachment removal"
 
     if not config.tracks:
         return False, "no tracks specified"
@@ -123,9 +169,10 @@ def build_mkvpropedit_command(
     config: JobConfig,
     *,
     source_tracks: Sequence[ParsedTrackInfo] | None = None,
+    source_attachments: Sequence[AttachmentInfo] | None = None,
     chapters_xml_path: Path | None = None,
 ) -> list[str]:
-    """Build a deterministic, shell-free `mkvpropedit` command for header & track edits.
+    """Build a deterministic, shell-free `mkvpropedit` command for header, tag, attachment & track edits.
 
     Uses 1-based per-type track selectors (`track:v1`, `track:a1`, `track:s1`, ...)
     matching the verified order of `config.tracks`.
@@ -153,6 +200,7 @@ def build_mkvpropedit_command(
     diff_mode = source_tracks is not None
 
     type_counters: dict[str, int] = {"video": 0, "audio": 0, "subtitles": 0}
+    track_selectors: list[str] = []
     for track in config.tracks:
         if not track.enabled:
             continue
@@ -161,6 +209,7 @@ def build_mkvpropedit_command(
             continue
         type_counters[track.type] += 1
         selector = f"track:{prefix}{type_counters[track.type]}"
+        track_selectors.append(selector)
         src = source_by_id.get(track.id) if diff_mode else None
 
         track_ops: list[str] = []
@@ -175,7 +224,7 @@ def build_mkvpropedit_command(
         if track.language is not None and track.language.strip():
             new_lang = track.language.strip()
             src_lang = (
-                (src.language or AppConstants.DEFAULT_LANGUAGE).strip()
+                resolve_effective_track_language(src.language, src.language_ietf)
                 if src is not None
                 else None
             )
@@ -226,6 +275,22 @@ def build_mkvpropedit_command(
         if track_ops:
             argv.extend(["--edit", selector, *track_ops])
 
+    # Instant in-place tag stripping (fast <100ms; does not run full-file stats rescan)
+    strip_global = bool(config.container.strip_global_tags)
+    strip_track = bool(config.container.strip_track_tags)
+    if strip_global and strip_track:
+        argv.extend(["--tags", "all:"])
+    elif strip_global:
+        argv.extend(["--tags", "global:"])
+    elif strip_track:
+        for selector in track_selectors:
+            argv.extend(["--tags", f"{selector}:"])
+
+    # Instant in-place attachment removal (full or selective; uses UID or descending IDs)
+    attachments_to_delete = _resolve_attachments_to_delete(config, source_attachments)
+    if attachments_to_delete:
+        _append_delete_attachment_args(argv, attachments_to_delete)
+
     chapters_action = config.container.chapters_action
     if chapters_action == AppConstants.CHAPTER_ACTION_REPLACE:
         if chapters_xml_path is None:
@@ -247,6 +312,7 @@ async def run_mkvpropedit_edit(
     config: JobConfig,
     *,
     source_tracks: Sequence[ParsedTrackInfo] | None = None,
+    source_attachments: Sequence[AttachmentInfo] | None = None,
     chapters_xml_path: Path | None = None,
     nice_increment: int = 0,
     use_ionice_idle: bool = False,
@@ -273,6 +339,7 @@ async def run_mkvpropedit_edit(
         source_path,
         config,
         source_tracks=source_tracks,
+        source_attachments=source_attachments,
         chapters_xml_path=chapters_xml_path,
     )
     if len(argv) <= 2:
@@ -320,6 +387,9 @@ async def run_mkvpropedit_edit(
                 on_log(line)
 
     if returncode >= AppConstants.MKVMERGE_EXIT_ERROR:
+        lang_err = extract_mkvtoolnix_language_error(log_lines)
+        if lang_err is not None:
+            raise MkvPropEditError(lang_err)
         tail = " | ".join(log_lines[-3:])[: AppConstants.MAX_ERROR_EXCERPT_LEN]
         raise MkvPropEditError(
             f"mkvpropedit failed with exit code {returncode}"

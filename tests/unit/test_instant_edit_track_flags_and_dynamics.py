@@ -158,11 +158,9 @@ class TestInstantHeaderEditEligibilityAndCommand:
             mkv, base.model_copy(update={"external_tracks": [ext]}), source_tracks=tracks, binary_available=True
         )[0] is False
 
-        # 6. Tag/attachment strip flags or partial attachment keep list
-        # (Note: chapter replace/clear IS eligible for <1s mkvpropedit --chapters)
+        # 6. Attachment removal without source_attachments manifest must fall back to full remux
+        # (Tag stripping and attachment removal WITH source_attachments ARE eligible for <1s mkvpropedit)
         for field_name, val in (
-            ("strip_global_tags", True),
-            ("strip_track_tags", True),
             ("strip_attachments", True),
             ("keep_attachment_ids", [1]),
         ):
@@ -170,6 +168,7 @@ class TestInstantHeaderEditEligibilityAndCommand:
                 mkv,
                 base.model_copy(update={"container": ContainerMetadataConfig(**{field_name: val})}),
                 source_tracks=tracks,
+                source_attachments=None,
                 binary_available=True,
             )[0] is False
 
@@ -287,10 +286,10 @@ class TestInstantHeaderEditEligibilityAndCommand:
             tracks=[
                 TrackEditConfig(id=0, type="video", enabled=True, track_name="", language="und", default_track=True),
                 TrackEditConfig(
-                    id=1, type="audio", enabled=True, track_name="English 5.1", language="eng", default_track=True
+                    id=1, type="audio", enabled=True, track_name="English 5.1", language="en-US", default_track=True
                 ),
                 TrackEditConfig(
-                    id=2, type="audio", enabled=True, track_name="", language="por", default_track=False
+                    id=2, type="audio", enabled=True, track_name="", language="pt-BR", default_track=False
                 ),
                 TrackEditConfig(
                     id=3,
@@ -315,7 +314,7 @@ class TestInstantHeaderEditEligibilityAndCommand:
             "flag-hearing-impaired=1",
         ]
 
-        # 2. User ONLY changes Audio #1 language eng -> spa
+        # 2. User ONLY changes Audio #1 language en-US -> spa
         lang_only_cfg = JobConfig(
             container=ContainerMetadataConfig(title=None),
             tracks=[
@@ -324,7 +323,7 @@ class TestInstantHeaderEditEligibilityAndCommand:
                     id=1, type="audio", enabled=True, track_name="English 5.1", language="spa", default_track=True
                 ),
                 TrackEditConfig(
-                    id=2, type="audio", enabled=True, track_name="", language="por", default_track=False
+                    id=2, type="audio", enabled=True, track_name="", language="pt-BR", default_track=False
                 ),
                 TrackEditConfig(
                     id=3, type="subtitles", enabled=True, track_name="", language="eng", default_track=False

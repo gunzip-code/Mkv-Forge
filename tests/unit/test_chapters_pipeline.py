@@ -166,7 +166,7 @@ class TestInstantHeaderEditChapterEligibility:
         )
         assert eligible_mp4 is False
 
-        # Stripping tags alongside chapters -> still requires full remux
+        # Stripping global tags alongside clearing chapters IS eligible for <1s mkvpropedit
         eligible_tags, reason_tags = can_use_instant_header_edit(
             mkv,
             JobConfig(
@@ -180,8 +180,26 @@ class TestInstantHeaderEditChapterEligibility:
             source_tracks=tracks,
             binary_available=True,
         )
-        assert eligible_tags is False
-        assert reason_tags == "stripping tags or attachments requires full remux"
+        assert eligible_tags is True
+        assert reason_tags is None
+
+        # Stripping attachments without source_attachments manifest must fall back to full remux
+        eligible_no_att_manifest, reason_att = can_use_instant_header_edit(
+            mkv,
+            JobConfig(
+                container=ContainerMetadataConfig(
+                    strip_attachments=True,
+                    chapters_action="clear",
+                ),
+                tracks=_sample_track_edits(),
+                output_mode="replace",
+            ),
+            source_tracks=tracks,
+            source_attachments=None,
+            binary_available=True,
+        )
+        assert eligible_no_att_manifest is False
+        assert reason_att and "attachment manifest" in reason_att
 
 
 class TestMkvPropEditChapterCommand:

@@ -26,10 +26,10 @@ router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 )
 async def upload_external_track(
     request: Request,
-    kind: Literal["audio", "subtitles"] = Query(...),
+    kind: Literal["audio", "subtitles", "attachment"] = Query(...),
     filename: str = Query(..., min_length=1, max_length=255),
 ) -> StagedUploadResponse:
-    """Stream an external audio or subtitle file into `<DATA_DIR>/uploads/`."""
+    """Stream an external audio, subtitle, or attachment file into `<DATA_DIR>/uploads/`."""
     upload_service: UploadService = request.app.state.upload_service
 
     raw_len = request.headers.get("content-length")

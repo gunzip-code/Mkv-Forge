@@ -40,11 +40,16 @@ from app.services.playback_profile import (
     PlaybackProfileSpec,
     evaluate_file_needs_conversion,
 )
-from app.services.probe_parser import parse_mkvmerge_json
-from app.services.subtitle_service import discover_sidecar_subtitles_sync
+from app.services.probe_parser import extract_attachments_from_probe, parse_mkvmerge_json
+from app.services.subtitle_service import (
+    discover_sidecar_subtitles_sync,
+    find_conflicting_media_replace_job,
+)
 from app.services.thumbnail_service import (
+    extract_attachment_preview_bytes,
     get_or_extract_other_file_thumbnail,
     get_or_extract_thumbnail,
+    is_image_attachment,
     is_other_file_thumbnail_candidate,
 )
 from app.services.deep_probe_service import (
@@ -807,6 +812,82 @@ async def get_file_thumbnail(request: Request, file_id: int) -> Response:
         media_type=media_type,
         headers={
             "Cache-Control": AppConstants.THUMBNAIL_CACHE_CONTROL_HEADER,
+        },
+    )
+
+
+@router.get("/{file_id}/attachments/{att_id}/preview")
+async def preview_embedded_attachment(
+    request: Request,
+    file_id: int,
+    att_id: int,
+) -> Response:
+    """Read-only preview for one embedded image attachment (zero persistent disk cache)."""
+    media_repo: MediaFileRepository = request.app.state.media_repo
+    row = await asyncio.to_thread(media_repo.get_by_id, file_id)
+    if row is None:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_NOT_FOUND,
+            detail=f"Media file {file_id} not found",
+        )
+
+    rel_filepath = str(row["filepath"])
+    job_repo = getattr(request.app.state, "job_repo", None)
+    if job_repo is not None:
+        conflict = await asyncio.to_thread(
+            find_conflicting_media_replace_job,
+            job_repo,
+            rel_filepath,
+        )
+        if conflict is not None:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_CONFLICT,
+                detail=f"Cannot preview attachment while replace job {conflict['id']} is active.",
+            )
+
+    raw_json_str = str(row.get("raw_json") or "{}")
+    try:
+        parsed_raw = json.loads(raw_json_str) if raw_json_str else {}
+    except json.JSONDecodeError:
+        parsed_raw = {}
+    attachments = extract_attachments_from_probe(
+        parsed_raw if isinstance(parsed_raw, dict) else {}
+    )
+    target_att = next((a for a in attachments if a.id == att_id), None)
+    if target_att is None:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_NOT_FOUND,
+            detail=f"Attachment #{att_id} not found in {row['filename']}",
+        )
+    if not is_image_attachment(target_att):
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=f"Attachment #{att_id} ({target_att.content_type}) is not an image attachment.",
+        )
+
+    try:
+        abs_media_path = safe_resolve_path(
+            rel_filepath, request.app.state.settings.storage_dir
+        )
+    except PathSafetyError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    extracted = await extract_attachment_preview_bytes(abs_media_path, att_id)
+    if extracted is None:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_NOT_FOUND,
+            detail=f"Unable to extract image preview for attachment #{att_id}",
+        )
+    img_bytes, media_type = extracted
+    return Response(
+        content=img_bytes,
+        media_type=media_type,
+        headers={
+            "Cache-Control": AppConstants.ATTACHMENT_PREVIEW_CACHE_CONTROL,
+            "X-Content-Type-Options": "nosniff",
         },
     )
 

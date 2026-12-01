@@ -455,6 +455,7 @@ def list_storage_folder_and_tracks(
 
     allowed_sub = AppConstants.EXTERNAL_SUBTITLE_EXTENSIONS
     allowed_aud = AppConstants.EXTERNAL_AUDIO_EXTENSIONS
+    allowed_att = AppConstants.ALLOWED_ATTACHMENT_EXTENSIONS
 
     children: list[DirectoryChild] = []
     track_files: list[DirectoryExternalTrackFile] = []
@@ -497,6 +498,8 @@ def list_storage_folder_and_tracks(
                     kind is None or kind == AppConstants.EXTERNAL_TRACK_KIND_AUDIO
                 ):
                     file_kind = AppConstants.EXTERNAL_TRACK_KIND_AUDIO
+                elif ext in allowed_att and kind == AppConstants.UPLOAD_KIND_ATTACHMENT:
+                    file_kind = AppConstants.UPLOAD_KIND_ATTACHMENT
 
                 if file_kind is None:
                     continue

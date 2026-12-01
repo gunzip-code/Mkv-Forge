@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.config import AppConstants
 from app.models.schemas import (
+    AddAttachmentConfig,
     AudioConversionConfig,
     ExternalTrackConfig,
     JobConfig,
@@ -105,6 +106,7 @@ def build_mkvmerge_command(
     temp_audio_path: Path | None = None,
     converted_subtitle_tracks: list[tuple[TrackEditConfig, Path]] | None = None,
     resolved_external_tracks: list[tuple[ExternalTrackConfig, Path]] | None = None,
+    resolved_add_attachments: list[tuple[AddAttachmentConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
 ) -> list[str]:
     """Construct a complete, shell-free `mkvmerge` argument list.
@@ -126,10 +128,18 @@ def build_mkvmerge_command(
     has_new_audio = temp_audio_path is not None
     converted_sub_list = list(converted_subtitle_tracks or [])
     external_list = list(resolved_external_tracks or [])
+    add_att_list = list(resolved_add_attachments or [])
 
     if audio_cfg.enabled and temp_audio_path is None:
         raise ValueError(
             "temp_audio_path is required when audio_conversion.enabled is True"
+        )
+
+    if config.container.add_attachments and len(add_att_list) != len(
+        config.container.add_attachments
+    ):
+        raise ValueError(
+            "resolved_add_attachments must match config.container.add_attachments"
         )
 
     requested_sub_conv_ids = {
@@ -425,6 +435,14 @@ def build_mkvmerge_command(
         argv.append(str(ext_path))
         external_order_entries.append((next_file_index, ext_cfg.order_index))
         next_file_index += 1
+
+    # New / replacement cover art & font attachments
+    for att_cfg, att_path in add_att_list:
+        argv.extend(["--attachment-name", att_cfg.attachment_name])
+        argv.extend(["--attachment-mime-type", att_cfg.mime_type])
+        if att_cfg.description and att_cfg.description.strip():
+            argv.extend(["--attachment-description", att_cfg.description.strip()])
+        argv.extend(["--attach-file", str(att_path)])
 
     # Global --track-order referencing kept, converted & imported tracks only
     track_order = _build_track_order_spec(

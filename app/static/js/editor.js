@@ -1,7 +1,9 @@
 /* Pure File Editor state factory, logical codec matrix, track preview, and Job payload serializer. */
 
 (function attachEditorHelpers(global) {
-  const { EDITOR, EXTERNAL_TRACKS, CHAPTERS, SUBTITLES } = global.MKVForgeConstants;
+  const { EDITOR, EXTERNAL_TRACKS, CHAPTERS, SUBTITLES, ATTACHMENTS: RAW_ATTACHMENTS } =
+    global.MKVForgeConstants;
+  const ATTACHMENTS = RAW_ATTACHMENTS || {};
 
   function formatChannelLabel(channels) {
     const count = Number(channels || 0);
@@ -823,6 +825,51 @@
     return Number(track.audio_channels) >= EDITOR.MAX_DOLBY_CHANNELS;
   }
 
+  function getFileExtensionLower(filename) {
+    const raw = String(filename || "").trim().toLowerCase();
+    const dot = raw.lastIndexOf(".");
+    return dot > 0 ? raw.slice(dot) : "";
+  }
+
+  function isImageFilename(filename) {
+    const ext = getFileExtensionLower(filename);
+    const imgExts = Array.isArray(ATTACHMENTS.IMAGE_EXTENSIONS)
+      ? ATTACHMENTS.IMAGE_EXTENSIONS
+      : [".jpg", ".jpeg", ".png", ".webp"];
+    return imgExts.includes(ext);
+  }
+
+  function isImageAttachmentMeta(att) {
+    if (!att) return false;
+    const mime = String(att.content_type || att.mimeType || "").trim().toLowerCase();
+    if (mime.startsWith("image/")) return true;
+    return isImageFilename(att.file_name || att.attachmentName || "");
+  }
+
+  function detectAttachmentMimeType(filename) {
+    const ext = getFileExtensionLower(filename);
+    const map = ATTACHMENTS.MIME_BY_EXT || {};
+    return map[ext] || "application/octet-stream";
+  }
+
+  function buildCoverAttachmentName(filename) {
+    const rawExt = getFileExtensionLower(filename);
+    const ext = rawExt === ".jpeg" ? ".jpg" : rawExt || ".jpg";
+    const base = ATTACHMENTS.COVER_BASENAME || "cover";
+    return `${base}${ext}`;
+  }
+
+  function buildReplacementAttachmentName(originalName, newFilename) {
+    const orig = String(originalName || "").trim();
+    const newExt = getFileExtensionLower(newFilename);
+    if (!orig) return String(newFilename || "").trim();
+    const dot = orig.lastIndexOf(".");
+    const origStem = dot > 0 ? orig.slice(0, dot) : orig;
+    if (!newExt) return orig;
+    const normalizedExt = newExt === ".jpeg" ? ".jpg" : newExt;
+    return `${origStem}${normalizedExt}`;
+  }
+
   function isMp4File(fileDetail) {
     if (!fileDetail || !fileDetail.filename) return false;
     return String(fileDetail.filename).toLowerCase().endsWith(".mp4");
@@ -1098,6 +1145,8 @@
       chaptersLoaded: false,
       hasComplexChapters: false,
       attachments: editableAttachments,
+      addedAttachments: [],
+      nextAttachmentSeq: 1,
       tagEntries,
       initialTrackOrderIds: initialOrderIds,
       audioFix: {
@@ -1654,6 +1703,12 @@
     ) {
       return true;
     }
+    if (
+      Array.isArray(editorState.addedAttachments) &&
+      editorState.addedAttachments.length > 0
+    ) {
+      return true;
+    }
     if (isMp4File(fileDetail)) {
       return true;
     }
@@ -1775,6 +1830,15 @@
     if (convertedSubCount > 0) {
       parts.push(
         `Convert ${convertedSubCount} ${convertedSubCount === 1 ? "Sub" : "Subs"} → SRT`
+      );
+    }
+
+    const addedAtts = Array.isArray(editorState.addedAttachments)
+      ? editorState.addedAttachments
+      : [];
+    if (addedAtts.length > 0) {
+      parts.push(
+        `Add ${addedAtts.length} ${addedAtts.length === 1 ? "Attachment" : "Attachments"}`
       );
     }
 
@@ -1988,6 +2052,20 @@
           }))
         : null;
 
+    const addedAttachmentsPayload = (editorState.addedAttachments || []).map((att) => ({
+      id: att.id,
+      source: att.source,
+      path:
+        att.source === EXTERNAL_TRACKS.SOURCE_STORAGE && att.path
+          ? String(att.path).replace(/^\/+/, "")
+          : null,
+      upload_id:
+        att.source === EXTERNAL_TRACKS.SOURCE_UPLOAD ? att.uploadId : null,
+      attachment_name: String(att.attachmentName || "").trim(),
+      mime_type: String(att.mimeType || detectAttachmentMimeType(att.attachmentName)).trim(),
+      description: String(att.description || "").trim(),
+    }));
+
     return {
       file_id: fileDetail.id,
       config: {
@@ -1997,6 +2075,7 @@
           strip_track_tags: Boolean(editorState.stripTrackTags),
           strip_attachments: stripAllAttachments,
           keep_attachment_ids: partialKeptAttachmentIds,
+          add_attachments: addedAttachmentsPayload,
           strip_chapters: effectiveChaptersAction === CHAPTERS.ACTION_CLEAR,
           chapters_action: effectiveChaptersAction,
           chapters: chapterPayloadEntries,
@@ -2128,6 +2207,11 @@
     isAac51Track,
     isSurroundTrack,
     isMp4File,
+    isImageFilename,
+    isImageAttachmentMeta,
+    detectAttachmentMimeType,
+    buildCoverAttachmentName,
+    buildReplacementAttachmentName,
     isConvertibleExternalSubtitle,
     isStyledTextSubtitleTrack,
     isExportableTextSubtitleTrack,

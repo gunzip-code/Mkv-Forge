@@ -15,6 +15,7 @@ from typing import Callable, Sequence
 from app.config import AppConstants
 from app.db.repositories import MediaFileRepository
 from app.models.schemas import (
+    AddAttachmentConfig,
     AttachmentInfo,
     ChapterEntry,
     ExternalTrackConfig,
@@ -50,9 +51,10 @@ from app.services.subtitle_service import (
     is_convertible_external_subtitle,
     is_text_subtitle_kind,
 )
+from app.services.thumbnail_service import invalidate_thumbnail_cache_for_file
 from app.services.upload_service import (
     UploadService,
-    extract_upload_ids_from_tracks,
+    extract_upload_ids_from_job_config,
 )
 from app.utils.language_tags import extract_mkvtoolnix_language_error
 from app.utils.paths import (
@@ -194,6 +196,7 @@ async def run_mkvmerge_remux(
     temp_audio_path: Path | None = None,
     converted_subtitle_tracks: list[tuple[TrackEditConfig, Path]] | None = None,
     resolved_external_tracks: list[tuple[ExternalTrackConfig, Path]] | None = None,
+    resolved_add_attachments: list[tuple[AddAttachmentConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
     nice_increment: int = 0,
     use_ionice_idle: bool = False,
@@ -212,6 +215,7 @@ async def run_mkvmerge_remux(
         temp_audio_path=temp_audio_path,
         converted_subtitle_tracks=converted_subtitle_tracks,
         resolved_external_tracks=resolved_external_tracks,
+        resolved_add_attachments=resolved_add_attachments,
         chapters_xml_path=chapters_xml_path,
     )
     launch_argv = wrap_command_with_io_priority(
@@ -425,6 +429,7 @@ async def execute_two_stage_pipeline(
     config: JobConfig,
     *,
     storage_root: Path,
+    data_dir: Path | None = None,
     duration_us: int = 0,
     media_repo: MediaFileRepository | None = None,
     scanner: LibraryScanner | None = None,
@@ -449,16 +454,44 @@ async def execute_two_stage_pipeline(
     whenever finalization does not move it into place.
     """
     policy = processing_policy or ProcessingRuntimePolicy()
-    job_upload_ids = extract_upload_ids_from_tracks(config.external_tracks)
+    job_upload_ids = extract_upload_ids_from_job_config(config)
     temp_audio_path: Path | None = None
     temp_chapters_path: Path | None = None
     temp_subtitle_paths: list[Path] = []
     output_tmp_path: Path | None = None
     finalized = False
 
+    async def _maybe_invalidate_thumbnail_cache(rel_filepath: str) -> None:
+        """Guardrail #2: evict cached thumbnails when embedded attachments changed."""
+        if data_dir is None or media_repo is None:
+            return
+        attachments_mutated = bool(
+            config.container.add_attachments
+            or config.container.strip_attachments
+            or config.container.keep_attachment_ids is not None
+        )
+        if not attachments_mutated:
+            return
+        row = await asyncio.to_thread(media_repo.get_by_filepath, rel_filepath)
+        if row is not None and row.get("id") is not None:
+            await asyncio.to_thread(
+                invalidate_thumbnail_cache_for_file,
+                data_dir,
+                int(row["id"]),
+            )
+
     try:
         if check_cancelled is not None:
             check_cancelled()
+
+        resolved_add_attachments: list[tuple[AddAttachmentConfig, Path]] = []
+        if config.container.add_attachments:
+            if upload_service is None:
+                raise MkvMergeError("UploadService is required to resolve added attachments")
+            resolved_add_attachments = await asyncio.to_thread(
+                upload_service.resolve_add_attachments,
+                config.container.add_attachments,
+            )
 
         instant_ok, instant_reason = can_use_instant_header_edit(
             source_path,
@@ -478,6 +511,7 @@ async def execute_two_stage_pipeline(
                 config,
                 source_tracks=source_tracks,
                 source_attachments=source_attachments,
+                resolved_add_attachments=resolved_add_attachments,
                 chapters_xml_path=temp_chapters_path,
                 nice_increment=policy.nice_increment,
                 use_ionice_idle=policy.use_ionice_idle,
@@ -488,6 +522,7 @@ async def execute_two_stage_pipeline(
             if on_progress is not None:
                 on_progress(100, None)
             rel_path = to_relative_storage_path(source_path, storage_root)
+            await _maybe_invalidate_thumbnail_cache(rel_path)
             if scanner is not None:
                 await scanner.probe_single_file(rel_path)
             if folder_cache is not None:
@@ -714,6 +749,7 @@ async def execute_two_stage_pipeline(
                 temp_audio_path=temp_audio_path,
                 converted_subtitle_tracks=converted_subtitle_tracks,
                 resolved_external_tracks=resolved_external_tracks,
+                resolved_add_attachments=resolved_add_attachments,
                 chapters_xml_path=temp_chapters_path,
                 nice_increment=policy.nice_increment,
                 use_ionice_idle=policy.use_ionice_idle,
@@ -741,6 +777,7 @@ async def execute_two_stage_pipeline(
             scanner=scanner,
             folder_cache=folder_cache,
         )
+        await _maybe_invalidate_thumbnail_cache(final_rel)
         finalized = True
 
         return PipelineExecutionResult(

@@ -1402,4 +1402,40 @@ window.MKVForgeConstants = Object.freeze({
     STAGE_CONVERT: "converting_subtitles",
     STAGE_EXPORT: "exporting_subtitles",
   }),
+
+  CLI_PREVIEW: Object.freeze({
+    DEBOUNCE_MS: 180,
+  }),
+
+  ATTACHMENTS: Object.freeze({
+    UPLOAD_KIND: "attachment",
+    MAX_UPLOAD_MB: 25,
+    MAX_PER_JOB: 32,
+    COVER_BASENAME: "cover",
+    IMAGE_EXTENSIONS: Object.freeze([".jpg", ".jpeg", ".png", ".webp"]),
+    FONT_EXTENSIONS: Object.freeze([".ttf", ".otf", ".ttc", ".woff", ".woff2"]),
+    ALLOWED_EXTENSIONS: Object.freeze([
+      ".jpg",
+      ".jpeg",
+      ".png",
+      ".webp",
+      ".ttf",
+      ".otf",
+      ".ttc",
+      ".woff",
+      ".woff2",
+    ]),
+    ACCEPT_ATTR: ".jpg,.jpeg,.png,.webp,.ttf,.otf,.ttc,.woff,.woff2",
+    MIME_BY_EXT: Object.freeze({
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".png": "image/png",
+      ".webp": "image/webp",
+      ".ttf": "application/x-truetype-font",
+      ".otf": "application/vnd.ms-opentype",
+      ".ttc": "font/collection",
+      ".woff": "font/woff",
+      ".woff2": "font/woff2",
+    }),
+  }),
 });

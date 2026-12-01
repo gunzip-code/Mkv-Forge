@@ -31,7 +31,7 @@ from app.services.sse_broker import JobSSEBroker
 from app.services.subtitle_service import execute_subtitle_export
 from app.services.upload_service import (
     UploadService,
-    extract_upload_ids_from_tracks,
+    extract_upload_ids_from_job_config,
 )
 from app.services.verify_runner import execute_file_verify
 from app.services.user_settings import UserSettingsService
@@ -381,7 +381,7 @@ class JobWorker:
             cfg = JobConfig.model_validate(json.loads(raw_cfg))
         except Exception:
             return []
-        return extract_upload_ids_from_tracks(cfg.external_tracks)
+        return extract_upload_ids_from_job_config(cfg)
 
     def _resolve_processing_policy(self) -> ProcessingRuntimePolicy:
         """Load current system settings and compute per-job CPU/I/O & scratch policy."""
@@ -776,6 +776,7 @@ class JobWorker:
                     source_path,
                     config,
                     storage_root=self._settings.storage_dir,
+                    data_dir=self._settings.data_dir,
                     duration_us=duration_us,
                     media_repo=self._media_repo,
                     scanner=self._scanner,

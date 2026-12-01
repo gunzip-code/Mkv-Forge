@@ -469,6 +469,21 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       }),
+    previewJobCommand: (payload) =>
+      requestJson(`${API.JOBS}/preview-command`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    buildAttachmentPreviewUrl: (fileId, attId, version = "") => {
+      const base = `${API.FILES}/${encodeURIComponent(fileId)}/attachments/${encodeURIComponent(attId)}/preview`;
+      const v = String(version ?? "").trim();
+      return v ? `${base}?v=${encodeURIComponent(v)}` : base;
+    },
+    buildOtherFileThumbnailUrl: (relPath) => {
+      const cleaned = String(relPath || "").trim().replace(/^\/+/, "");
+      return `${API.FILES}/other/thumbnail?filepath=${encodeURIComponent(cleaned)}`;
+    },
     cancelJob: (jobId) =>
       requestJson(`${API.JOBS}/${encodeURIComponent(jobId)}`, {
         method: "DELETE",

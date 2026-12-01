@@ -50,6 +50,7 @@ class AppConstants:
     MAX_MAX_AUDIO_UPLOAD_MB: int = 8192
     EXTERNAL_TRACK_KIND_AUDIO: str = "audio"
     EXTERNAL_TRACK_KIND_SUBTITLES: str = "subtitles"
+    UPLOAD_KIND_ATTACHMENT: str = "attachment"
     EXTERNAL_TRACK_SOURCE_STORAGE: str = "storage"
     EXTERNAL_TRACK_SOURCE_UPLOAD: str = "upload"
     EXTERNAL_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset(
@@ -58,6 +59,46 @@ class AppConstants:
     EXTERNAL_AUDIO_EXTENSIONS: frozenset[str] = frozenset(
         {".ac3", ".eac3", ".aac", ".mka", ".dts", ".flac", ".mp3", ".opus", ".m4a"}
     )
+    ATTACHMENT_MIME_BY_EXT: Mapping[str, str] = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".ttf": "application/x-truetype-font",
+        ".otf": "application/vnd.ms-opentype",
+        ".ttc": "font/collection",
+        ".woff": "font/woff",
+        ".woff2": "font/woff2",
+    }
+    ALLOWED_ATTACHMENT_EXTENSIONS: frozenset[str] = frozenset(
+        {".jpg", ".jpeg", ".png", ".webp", ".ttf", ".otf", ".ttc", ".woff", ".woff2"}
+    )
+    ATTACHMENT_IMAGE_MIME_TYPES: frozenset[str] = frozenset(
+        {"image/jpeg", "image/png", "image/webp"}
+    )
+    ALLOWED_ATTACHMENT_MIME_TYPES: frozenset[str] = frozenset(
+        {
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "application/x-truetype-font",
+            "application/vnd.ms-opentype",
+            "font/ttf",
+            "font/otf",
+            "font/collection",
+            "font/woff",
+            "font/woff2",
+        }
+    )
+    MAX_ATTACHMENT_UPLOAD_MB: int = 25
+    MAX_ADD_ATTACHMENTS_PER_JOB: int = 32
+    MAX_ATTACHMENT_NAME_LEN: int = 128
+    MAX_ATTACHMENT_DESCRIPTION_LEN: int = 256
+    ATTACHMENT_MAGIC_HEADER_BYTES: int = 16
+    ATTACHMENT_PREVIEW_CACHE_CONTROL: str = "private, max-age=86400"
+    CLI_PREVIEW_MODE_INSTANT: str = "instant_edit"
+    CLI_PREVIEW_MODE_REMUX: str = "remux"
+    CLI_PREVIEW_MODE_TWO_STAGE: str = "two_stage"
     MAX_EXTERNAL_TRACKS_PER_JOB: int = 16
     MIN_SYNC_DELAY_MS: int = -600_000
     MAX_SYNC_DELAY_MS: int = 600_000
@@ -100,6 +141,8 @@ class AppConstants:
     TOOL_MKVPROPEDIT: str = "mkvpropedit"
     TOOL_FFMPEG: str = "ffmpeg"
     TOOL_FFPROBE: str = "ffprobe"
+    TOOL_MV: str = "mv"
+    TOOL_RM: str = "rm"
     VERSION_FLAG_DOUBLE_DASH: str = "--version"
     VERSION_FLAG_SINGLE_DASH: str = "-version"
     MKVMERGE_IDENTIFY_FLAG: str = "-J"

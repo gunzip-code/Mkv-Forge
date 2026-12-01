@@ -176,18 +176,18 @@ class FolderTreeEntry(BaseModel):
 
 
 class FolderTrackFileEntry(BaseModel):
-    """One importable external audio or subtitle file inside a storage folder."""
+    """One importable external audio, subtitle, or attachment file inside a storage folder."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str
     path: str
     size_bytes: int
-    kind: Literal["audio", "subtitles"]
+    kind: Literal["audio", "subtitles", "attachment"]
 
 
 class FolderListResponse(BaseModel):
-    """Immediate subdirectories (and optional external track files) inside STORAGE_DIR."""
+    """Immediate subdirectories (and optional external track/attachment files) inside STORAGE_DIR."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -202,7 +202,7 @@ class StagedUploadResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     upload_id: str
-    kind: Literal["audio", "subtitles"]
+    kind: Literal["audio", "subtitles", "attachment"]
     original_filename: str
     size_bytes: int
 
@@ -877,8 +877,64 @@ class ChaptersParseResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class AddAttachmentConfig(BaseModel):
+    """New or replacement cover art / font attachment to embed via mkvpropedit or mkvmerge."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str = Field(min_length=1, max_length=64)
+    source: Literal["storage", "upload"]
+    path: str | None = None
+    upload_id: str | None = None
+    attachment_name: str = Field(
+        min_length=1,
+        max_length=AppConstants.MAX_ATTACHMENT_NAME_LEN,
+    )
+    mime_type: str = Field(min_length=3, max_length=80)
+    description: str = Field(
+        default="",
+        max_length=AppConstants.MAX_ATTACHMENT_DESCRIPTION_LEN,
+    )
+
+    @field_validator("attachment_name")
+    @classmethod
+    def _validate_attachment_name(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if (
+            not cleaned
+            or "/" in cleaned
+            or "\\" in cleaned
+            or "\x00" in cleaned
+            or cleaned in (".", "..")
+            or cleaned.startswith(".")
+        ):
+            raise ValueError(f"Invalid attachment_name: {value!r}")
+        return cleaned
+
+    @field_validator("mime_type")
+    @classmethod
+    def _validate_mime_type(cls, value: str) -> str:
+        cleaned = str(value or "").strip().lower()
+        if cleaned not in AppConstants.ALLOWED_ATTACHMENT_MIME_TYPES:
+            raise ValueError(
+                f"Unsupported attachment MIME type {value!r}. "
+                f"Allowed: {', '.join(sorted(AppConstants.ALLOWED_ATTACHMENT_MIME_TYPES))}"
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_source_locator(self) -> "AddAttachmentConfig":
+        if self.source == AppConstants.EXTERNAL_TRACK_SOURCE_STORAGE:
+            if not self.path or not self.path.strip():
+                raise ValueError("path is required when attachment source is 'storage'")
+        elif self.source == AppConstants.EXTERNAL_TRACK_SOURCE_UPLOAD:
+            if not self.upload_id or not self.upload_id.strip():
+                raise ValueError("upload_id is required when attachment source is 'upload'")
+        return self
+
+
 class ContainerMetadataConfig(BaseModel):
-    """Container-level title, chapter, and stripping options for mkvpropedit / mkvmerge."""
+    """Container-level title, chapter, attachment, and stripping options for mkvpropedit / mkvmerge."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -887,6 +943,10 @@ class ContainerMetadataConfig(BaseModel):
     strip_track_tags: bool = False
     strip_attachments: bool = False
     keep_attachment_ids: list[int] | None = None
+    add_attachments: list[AddAttachmentConfig] = Field(
+        default_factory=list,
+        max_length=AppConstants.MAX_ADD_ATTACHMENTS_PER_JOB,
+    )
     strip_chapters: bool = False
     chapters_action: Literal["keep", "replace", "clear"] = (
         AppConstants.CHAPTER_ACTION_KEEP  # type: ignore[assignment]
@@ -1936,6 +1996,28 @@ class SubtitleExportResponse(BaseModel):
     job: JobItemResponse
     track_ids: list[int]
     planned_filenames: list[str]
+
+
+class CliPreviewStage(BaseModel):
+    """One read-only CLI command stage returned by POST /api/jobs/preview-command."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    tool: str
+    command: str
+    argv: list[str] = Field(default_factory=list)
+
+
+class JobCommandPreviewResponse(BaseModel):
+    """Exact shell-escaped CLI command preview generated from backend argv builders."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: Literal["instant_edit", "remux", "two_stage"]
+    instant_edit_eligible: bool
+    instant_edit_skip_reason: str | None = None
+    stages: list[CliPreviewStage] = Field(default_factory=list)
 
 
 

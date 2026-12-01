@@ -17,11 +17,13 @@ from app.db.repositories import (
     decode_warnings_json,
 )
 from app.models.schemas import (
+    JobCommandPreviewResponse,
     JobCreateRequest,
     JobHistoryDeleteResponse,
     JobItemResponse,
     JobListResponse,
 )
+from app.services.command_preview import build_job_command_preview
 from app.services.job_summary import summarize_job_changes
 from app.services.job_worker import (
     DuplicateJobError,
@@ -33,6 +35,7 @@ from app.services.preflight import (
     validate_audio_conversion_pair,
 )
 from app.services.probe_parser import parse_mkvmerge_json
+from app.services.processing_policy import resolve_processing_policy
 from app.services.subtitle_service import (
     is_convertible_external_subtitle,
     is_text_subtitle_kind,
@@ -41,6 +44,7 @@ from app.services.sse_broker import JobSSEBroker
 from app.services.upload_service import (
     UploadNotFoundError,
     UploadService,
+    UploadTooLargeError,
     UploadValidationError,
 )
 from app.utils.job_lanes import normalize_job_lane
@@ -168,6 +172,29 @@ async def create_job(
                     ),
                 )
 
+    if payload.config.container.add_attachments:
+        upload_service = request.app.state.upload_service
+        try:
+            await asyncio.to_thread(
+                upload_service.resolve_add_attachments,
+                payload.config.container.add_attachments,
+            )
+        except UploadTooLargeError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_PAYLOAD_TOO_LARGE,
+                detail=str(exc),
+            ) from exc
+        except UploadValidationError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except UploadNotFoundError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+
     embedded_sub_convs = [
         track
         for track in payload.config.tracks
@@ -252,6 +279,127 @@ async def create_job(
         status_code=AppConstants.HTTP_ACCEPTED,
         content=_row_to_job_item(job_row).model_dump(),
     )
+
+
+@router.post("/preview-command", response_model=JobCommandPreviewResponse)
+async def preview_job_command(
+    request: Request,
+    payload: JobCreateRequest,
+) -> JobCommandPreviewResponse:
+    """Return exact read-only CLI command(s) for `payload` without queueing or writing to disk."""
+    media_repo: MediaFileRepository = request.app.state.media_repo
+    settings = request.app.state.settings
+    upload_service: UploadService = request.app.state.upload_service
+
+    media_row = None
+    if payload.file_id is not None:
+        media_row = await asyncio.to_thread(media_repo.get_by_id, payload.file_id)
+        if media_row is None:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_NOT_FOUND,
+                detail=f"Media file {payload.file_id} not found",
+            )
+        target_filepath = str(media_row["filepath"])
+    else:
+        assert payload.filepath is not None
+        target_filepath = payload.filepath.strip().lstrip("/")
+        media_row = await asyncio.to_thread(media_repo.get_by_filepath, target_filepath)
+
+    try:
+        source_path = safe_resolve_path(target_filepath, settings.storage_dir)
+    except PathSafetyError as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    if payload.config.audio_conversion.enabled:
+        try:
+            validate_audio_conversion_pair(
+                payload.config.audio_conversion.source_codec,
+                payload.config.audio_conversion.target_codec,
+                source_channels=payload.config.audio_conversion.source_channels,
+                target_channels=payload.config.audio_conversion.target_channels,
+            )
+        except InvalidAudioConversionError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+    resolved_ext = []
+    if payload.config.external_tracks:
+        try:
+            resolved_ext = await asyncio.to_thread(
+                upload_service.resolve_external_tracks,
+                payload.config.external_tracks,
+            )
+        except UploadValidationError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except UploadNotFoundError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_NOT_FOUND, detail=str(exc)
+            ) from exc
+
+    resolved_atts = []
+    if payload.config.container.add_attachments:
+        try:
+            resolved_atts = await asyncio.to_thread(
+                upload_service.resolve_add_attachments,
+                payload.config.container.add_attachments,
+            )
+        except UploadTooLargeError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_PAYLOAD_TOO_LARGE, detail=str(exc)
+            ) from exc
+        except UploadValidationError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        except UploadNotFoundError as exc:
+            raise HTTPException(
+                status_code=AppConstants.HTTP_NOT_FOUND, detail=str(exc)
+            ) from exc
+
+    source_tracks = None
+    source_attachments = None
+    if media_row is not None and media_row.get("raw_json"):
+        try:
+            probe = parse_mkvmerge_json(json.loads(str(media_row["raw_json"])))
+            source_tracks = probe.tracks
+            source_attachments = list(probe.attachments)
+        except Exception:
+            source_tracks = None
+            source_attachments = None
+
+    user_settings_service = getattr(request.app.state, "user_settings_service", None)
+    scratch_dir = None
+    ffmpeg_threads = None
+    if user_settings_service is not None:
+        eff_settings = await asyncio.to_thread(user_settings_service.get, user_id=None)
+        policy = resolve_processing_policy(eff_settings, settings=settings)
+        scratch_dir = policy.scratch_dir
+        ffmpeg_threads = policy.ffmpeg_threads
+
+    try:
+        return build_job_command_preview(
+            source_path,
+            payload.config,
+            source_tracks=source_tracks,
+            source_attachments=source_attachments,
+            resolved_external_tracks=resolved_ext,
+            resolved_add_attachments=resolved_atts,
+            storage_root=settings.storage_dir,
+            scratch_dir=scratch_dir,
+            ffmpeg_threads=ffmpeg_threads,
+        )
+    except (PathSafetyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=AppConstants.HTTP_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get("", response_model=JobListResponse)

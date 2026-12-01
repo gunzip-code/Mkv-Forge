@@ -44,14 +44,14 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.15"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.17"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.13"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
-  <script defer src="/static/js/editor.js?v=0.1.0-p19.14"></script>
+  <script defer src="/static/js/editor.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
@@ -62,7 +62,7 @@
   <script defer src="/static/js/batch.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.16"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.20"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -2922,31 +2922,53 @@
               </div>
 
               <!-- ======================================================= -->
-              <!-- SECTION 2b: Attachments Inspector                       -->
+              <!-- SECTION 2b: Attachments Inspector (Cover Art & Fonts)   -->
               <!-- ======================================================= -->
-              <div x-show="editor.attachments && editor.attachments.length > 0" class="space-y-2">
+              <div class="space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <h2 class="ui-section-title">Attachments</h2>
                     <span class="ui-num font-mono text-xs text-ink-muted"
-                      x-text="`${(editor.attachments || []).filter((a) => a.enabled).length} of ${(editor.attachments || []).length} kept`"></span>
+                      x-text="(editor.attachments && editor.attachments.length > 0)
+                        ? `${editor.attachments.filter((a) => a.enabled).length} of ${editor.attachments.length} kept${(editor.addedAttachments && editor.addedAttachments.length > 0) ? ` · +${editor.addedAttachments.length} new` : ''}`
+                        : ((editor.addedAttachments && editor.addedAttachments.length > 0) ? `+${editor.addedAttachments.length} new` : '0 attachments')"></span>
                   </div>
-                  <button type="button" @click="Ed.setAllAttachmentsEnabled(editor, !editorAllAttachmentsKept)"
-                    class="py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none"
-                    x-text="editorAllAttachmentsKept ? 'Strip all' : 'Keep all'"></button>
+                  <div class="flex items-center gap-3">
+                    <button x-show="editor.attachments && editor.attachments.length > 0" type="button"
+                      @click="Ed.setAllAttachmentsEnabled(editor, !editorAllAttachmentsKept)"
+                      class="py-0.5 text-xs font-medium text-accent transition hover:underline focus:outline-none"
+                      x-text="editorAllAttachmentsKept ? 'Strip all' : 'Keep all'"></button>
+                    <button type="button" @click="openAddAttachmentModal()" :disabled="isEditorFileBusy"
+                      aria-label="Add cover art or font attachment"
+                      class="ui-btn ui-btn-sm ui-btn-secondary min-h-[28px] px-2.5 text-xs">
+                      + Add Cover / Font
+                    </button>
+                  </div>
                 </div>
 
-                <div class="ui-list-group">
+                <div x-show="(editor.attachments && editor.attachments.length > 0) || (editor.addedAttachments && editor.addedAttachments.length > 0)"
+                  class="ui-list-group">
+                  <!-- Existing Embedded Attachments -->
                   <template x-for="att in editor.attachments" :key="`ed-att-${att.id}`">
-                    <label class="ui-row flex cursor-pointer items-start gap-3 px-4 py-3"
-                      :class="!att.enabled ? 'opacity-50' : ''">
+                    <div class="ui-row flex items-start gap-3 px-4 py-3"
+                      :class="!att.enabled ? 'opacity-55' : ''">
                       <input type="checkbox" :checked="att.enabled" @change="Ed.toggleAttachmentEnabled(editor, att.id)"
                         :aria-label="`Keep attachment ${att.file_name}`"
-                        class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-inset text-accent focus:ring-accent" />
+                        class="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-default bg-inset text-accent focus:ring-accent" />
+                      <template x-if="Ed.isImageAttachmentMeta(att) && !editorIsMp4">
+                        <div x-data="{ previewFailed: false }" x-show="!previewFailed"
+                          class="h-10 w-10 shrink-0 overflow-hidden rounded-ui-sm border border-subtle bg-inset">
+                          <img :src="attachmentPreviewUrl(att)"
+                            :alt="att.file_name" loading="lazy" decoding="async"
+                            @error="previewFailed = true"
+                            class="h-full w-full object-cover" />
+                        </div>
+                      </template>
                       <div class="min-w-0 flex-1 space-y-1">
                         <div class="flex flex-wrap items-center gap-1.5">
                           <span class="ui-tag ui-num font-mono" x-text="`#${att.id}`"></span>
                           <span class="break-all font-mono text-xs font-semibold text-ink-primary"
+                            :class="!att.enabled ? 'line-through' : ''"
                             x-text="att.file_name"></span>
                           <span class="ui-tag font-mono" x-text="att.content_type"></span>
                           <span class="ui-num font-mono text-xs text-ink-secondary"
@@ -2955,7 +2977,41 @@
                         <p x-show="att.description || att.uid" class="truncate font-mono text-xs text-ink-muted"
                           x-text="[att.description, att.uid ? `UID ${att.uid}` : ''].filter(Boolean).join(' • ')"></p>
                       </div>
-                    </label>
+                      <button type="button" @click="openAddAttachmentModal(att)" :disabled="isEditorFileBusy"
+                        :aria-label="`Replace attachment ${att.file_name}`"
+                        class="ui-btn ui-btn-sm ui-btn-secondary shrink-0 min-h-[28px] px-2.5 text-xs">
+                        Replace
+                      </button>
+                    </div>
+                  </template>
+
+                  <!-- Newly Queued / Replacement Attachments -->
+                  <template x-for="newAtt in (editor.addedAttachments || [])" :key="`ed-newatt-${newAtt.id}`">
+                    <div class="ui-row flex items-start gap-3 bg-inset/40 px-4 py-3">
+                      <template x-if="newAtt.previewUrl">
+                        <div class="h-10 w-10 shrink-0 overflow-hidden rounded-ui-sm border border-subtle bg-inset">
+                          <img :src="newAtt.previewUrl" :alt="newAtt.attachmentName"
+                            class="h-full w-full object-cover" />
+                        </div>
+                      </template>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="ui-status ui-status-ok">NEW</span>
+                          <span class="break-all font-mono text-xs font-semibold text-ink-primary"
+                            x-text="newAtt.attachmentName"></span>
+                          <span class="ui-tag font-mono" x-text="newAtt.mimeType"></span>
+                          <span x-show="newAtt.sizeBytes > 0" class="ui-num font-mono text-xs text-ink-secondary"
+                            x-text="Fmt.formatBytes(newAtt.sizeBytes)"></span>
+                        </div>
+                        <p class="truncate font-mono text-xs text-ink-muted"
+                          x-text="[newAtt.source === C.EXTERNAL_TRACKS.SOURCE_STORAGE ? newAtt.path : `Uploaded (${newAtt.originalFilename})`, newAtt.description].filter(Boolean).join(' • ')"></p>
+                      </div>
+                      <button type="button" @click="removeAddedAttachment(newAtt.id)" :disabled="isEditorFileBusy"
+                        :aria-label="`Remove queued attachment ${newAtt.attachmentName}`"
+                        class="ui-btn ui-btn-sm ui-btn-secondary shrink-0 min-h-[28px] px-2.5 text-xs">
+                        Remove
+                      </button>
+                    </div>
                   </template>
                 </div>
               </div>
@@ -3114,6 +3170,58 @@
 
                   <div x-show="editorIsMp4" class="px-4 py-3 text-xs text-ink-muted">
                     MP4 sources always perform a full lossless MKV container remux automatically.
+                  </div>
+
+                  <!-- Advanced: Inspect Raw CLI Command Preview (#4) -->
+                  <div class="px-4 py-3.5 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <button type="button" @click="toggleCliPreviewPanel()"
+                        :aria-expanded="cliPreview.open ? 'true' : 'false'"
+                        class="flex items-center gap-2 text-left text-xs font-medium text-ink-primary hover:text-accent">
+                        <span x-text="cliPreview.open ? '▾ Inspect CLI Command' : '▸ Inspect CLI Command'"></span>
+                        <span x-cloak x-show="cliPreview.data" class="ui-tag font-mono"
+                          x-text="cliPreview.data && cliPreview.data.mode === 'instant_edit' ? 'mkvpropedit' : (cliPreview.data && cliPreview.data.mode === 'two_stage' ? 'Multi-stage' : 'mkvmerge')"></span>
+                      </button>
+                      <div x-cloak x-show="cliPreview.open" class="flex items-center gap-2">
+                        <button type="button" @click="refreshCliPreview()" :disabled="cliPreview.loading"
+                          class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
+                          <span x-text="cliPreview.loading ? 'Refreshing…' : 'Refresh'"></span>
+                        </button>
+                        <button type="button"
+                          x-show="cliPreview.data && cliPreview.data.stages && cliPreview.data.stages.length > 1"
+                          @click="copyCliCommand(cliPreview.data.stages.map((s) => s.command).join('\n\n'))"
+                          class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">
+                          Copy All
+                        </button>
+                      </div>
+                    </div>
+
+                    <div x-cloak x-show="cliPreview.open" class="space-y-2.5">
+                      <p x-show="cliPreview.loading && !cliPreview.data" class="text-xs text-ink-muted">Generating exact CLI command…</p>
+                      <p x-show="cliPreview.loading && cliPreview.data" class="text-xs text-ink-muted">Updating CLI command…</p>
+                      <p x-show="cliPreview.error" class="text-xs text-[var(--color-status-err)]"
+                        x-text="cliPreview.error"></p>
+                      <p x-show="cliPreview.data && !cliPreview.data.instant_edit_eligible && cliPreview.data.instant_edit_skip_reason && !editorIsMp4"
+                        class="text-xs text-ink-muted"
+                        x-text="`Full remux reason: ${cliPreview.data.instant_edit_skip_reason}`"></p>
+                      <template x-for="(stage, si) in (cliPreview.data ? cliPreview.data.stages : [])" :key="`cli-st-${si}`">
+                        <div class="space-y-1.5 rounded-ui-sm border border-subtle bg-inset p-3">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-1.5">
+                              <span class="ui-tag font-mono" x-text="stage.tool"></span>
+                              <span class="text-xs font-medium text-ink-primary" x-text="stage.label"></span>
+                            </div>
+                            <button type="button" @click="copyCliCommand(stage.command)"
+                              :aria-label="`Copy ${stage.tool} command`"
+                              class="ui-btn ui-btn-sm ui-btn-secondary min-h-[24px] px-2 text-xs">
+                              Copy
+                            </button>
+                          </div>
+                          <pre class="max-h-40 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs leading-relaxed text-ink-secondary"
+                            x-text="stage.command"></pre>
+                        </div>
+                      </template>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -5873,6 +5981,166 @@
     </div>
 
     <!-- =================================================================== -->
+    <!-- Add / Replace Cover Art & Font Attachment Modal                     -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="addAttachmentModal"
+      class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-label="Add or Replace Attachment">
+      <div x-show="addAttachmentModal" x-transition.opacity @click="closeAddAttachmentModal()"
+        class="fixed inset-0 bg-black/75 backdrop-blur-sm"></div>
+
+      <template x-if="addAttachmentModal">
+        <div x-show="addAttachmentModal" x-transition class="ui-sheet relative z-10 w-full max-w-lg">
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h2 class="ui-section-title text-base"
+                x-text="addAttachmentModal.isReplace ? `Replace ${addAttachmentModal.replaceOriginalName}` : 'Add Cover Art or Font'"></h2>
+              <p class="ui-meta mt-0.5">
+                Supports cover images (.jpg, .png, .webp) &amp; ASS fonts (.ttf, .otf, .ttc, .woff, .woff2) up to 25 MB.
+              </p>
+            </div>
+            <button type="button" @click="closeAddAttachmentModal()" aria-label="Close attachment modal"
+              class="ui-btn ui-btn-ghost h-9 w-9 shrink-0 p-0 text-ink-secondary">✕</button>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4 sm:px-6">
+            <!-- Source Tabs: Upload vs Storage -->
+            <div class="grid grid-cols-2 gap-1.5 rounded-ui-sm border border-subtle bg-inset p-1">
+              <button type="button"
+                @click="addAttachmentModal.source = C.EXTERNAL_TRACKS.SOURCE_UPLOAD"
+                class="min-h-[34px] rounded-ui-sm px-3 text-xs font-medium transition"
+                :class="addAttachmentModal.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD ? 'bg-surface text-ink-primary shadow-xs' : 'text-ink-muted hover:text-ink-primary'">
+                Upload File
+              </button>
+              <button type="button"
+                @click="addAttachmentModal.source = C.EXTERNAL_TRACKS.SOURCE_STORAGE; loadAddAttachmentStorageDir()"
+                class="min-h-[34px] rounded-ui-sm px-3 text-xs font-medium transition"
+                :class="addAttachmentModal.source === C.EXTERNAL_TRACKS.SOURCE_STORAGE ? 'bg-surface text-ink-primary shadow-xs' : 'text-ink-muted hover:text-ink-primary'">
+                Pick from Storage
+              </button>
+            </div>
+
+            <!-- Upload Panel -->
+            <div x-show="addAttachmentModal.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD" class="space-y-2.5">
+              <label class="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-ui-sm border border-dashed border-default bg-inset px-4 py-5 text-center transition hover:border-accent">
+                <span class="text-xs font-medium text-ink-primary">Choose image or font file</span>
+                <span class="font-mono text-xs text-ink-muted">.jpg · .png · .webp · .ttf · .otf · .woff2</span>
+                <input type="file" :accept="C.ATTACHMENTS.ACCEPT_ATTR"
+                  @change="handleAttachmentUploadFileChange($event)" class="hidden" />
+              </label>
+              <div x-show="addAttachmentModal.uploading" class="space-y-1">
+                <div class="flex justify-between text-xs text-ink-secondary">
+                  <span>Uploading…</span>
+                  <span class="ui-num font-mono" x-text="`${addAttachmentModal.uploadProgress}%`"></span>
+                </div>
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                  <div class="h-full bg-accent transition-all" :style="`width: ${addAttachmentModal.uploadProgress}%`"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Storage Browser Panel -->
+            <div x-show="addAttachmentModal.source === C.EXTERNAL_TRACKS.SOURCE_STORAGE" class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="truncate font-mono text-xs text-ink-secondary" x-text="addAttachmentModal.storageDir"></span>
+                <button type="button"
+                  x-show="addAttachmentModal.storageDir !== '/'"
+                  @click="loadAddAttachmentStorageDir(FT.parentFolderPath(addAttachmentModal.storageDir))"
+                  class="ui-btn ui-btn-sm ui-btn-secondary min-h-[26px] px-2 text-xs">↑ Up</button>
+              </div>
+              <div class="max-h-44 overflow-y-auto rounded-ui-sm border border-subtle bg-inset divide-y divide-[var(--color-border-subtle)]">
+                <div x-show="addAttachmentModal.storageLoading" class="px-3 py-4 text-center text-xs text-ink-muted">
+                  Loading folder…
+                </div>
+                <div x-show="addAttachmentModal.storageError" class="px-3 py-3 text-xs text-[var(--color-status-err)]"
+                  x-text="addAttachmentModal.storageError"></div>
+                <template x-for="sub in addAttachmentModal.storageSubfolders" :key="`att-sub-${sub.path}`">
+                  <button type="button" @click="loadAddAttachmentStorageDir(sub.path)"
+                    class="ui-row flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-ink-primary">
+                    <span class="truncate font-mono" x-text="`📁 ${sub.name}`"></span>
+                    <span class="text-ink-muted">→</span>
+                  </button>
+                </template>
+                <template x-for="f in addAttachmentModal.storageFiles" :key="`att-f-${f.path}`">
+                  <button type="button" @click="selectStorageAttachmentFile(f)"
+                    class="ui-row flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+                    :class="addAttachmentModal.path === f.path ? 'bg-accent/10 text-accent font-medium' : 'text-ink-primary'">
+                    <span class="truncate font-mono" x-text="f.name"></span>
+                    <span class="ui-num shrink-0 font-mono text-ink-muted" x-text="Fmt.formatBytes(f.size_bytes)"></span>
+                  </button>
+                </template>
+                <div x-show="!addAttachmentModal.storageLoading && addAttachmentModal.storageSubfolders.length === 0 && addAttachmentModal.storageFiles.length === 0"
+                  class="px-3 py-4 text-center text-xs text-ink-muted">
+                  No images or fonts found in this folder.
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Preview & Selected File Summary -->
+            <div x-show="addAttachmentModal.originalFilename"
+              class="flex items-center gap-3 rounded-ui-sm border border-subtle bg-inset p-3">
+              <template x-if="addAttachmentModal.previewObjectUrl || addAttachmentModal.previewStorageUrl">
+                <div class="h-16 w-16 shrink-0 overflow-hidden rounded-ui-sm border border-subtle bg-surface">
+                  <img :src="addAttachmentModal.previewObjectUrl || addAttachmentModal.previewStorageUrl"
+                    :alt="addAttachmentModal.attachmentName || addAttachmentModal.originalFilename"
+                    class="h-full w-full object-cover" />
+                </div>
+              </template>
+              <div class="min-w-0 flex-1 space-y-1">
+                <p class="truncate font-mono text-xs font-semibold text-ink-primary"
+                  x-text="addAttachmentModal.originalFilename"></p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="ui-tag font-mono" x-text="addAttachmentModal.mimeType"></span>
+                  <span x-show="addAttachmentModal.sizeBytes > 0" class="ui-num font-mono text-xs text-ink-secondary"
+                    x-text="Fmt.formatBytes(addAttachmentModal.sizeBytes)"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cover Art Preset Toggle (shown for image files) -->
+            <label x-show="addAttachmentModal.originalFilename && Ed.isImageFilename(addAttachmentModal.originalFilename)"
+              class="flex cursor-pointer items-start gap-2.5 rounded-ui-sm border border-subtle bg-inset px-3 py-2.5 text-xs text-ink-primary">
+              <input type="checkbox" x-model="addAttachmentModal.useCoverPreset"
+                @change="toggleAttachmentCoverPreset()"
+                class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+              <span class="min-w-0">
+                <span class="block font-medium text-ink-primary">Name as Jellyfin/Plex cover (cover.&lt;ext&gt;)</span>
+                <span class="block text-[11px] text-ink-muted">Standard Matroska cover filename recognized by Jellyfin, Plex, and Kodi</span>
+              </span>
+            </label>
+
+            <!-- Attachment Name & Optional Description -->
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="block text-xs font-medium text-ink-secondary">Attachment Filename</label>
+                <input type="text" x-model="addAttachmentModal.attachmentName" placeholder="e.g. cover.jpg"
+                  class="ui-input mt-1.5 font-mono text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-ink-secondary">Description (optional)</label>
+                <input type="text" x-model="addAttachmentModal.description" placeholder="e.g. Poster Cover Art"
+                  class="ui-input mt-1.5 text-xs" />
+              </div>
+            </div>
+
+            <div x-show="addAttachmentModal.error"
+              class="rounded-ui-sm bg-[var(--color-status-err-bg)] px-3 py-2 text-xs font-medium text-[var(--color-status-err)]"
+              x-text="addAttachmentModal.error"></div>
+          </div>
+
+          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeAddAttachmentModal()" class="ui-btn ui-btn-secondary">
+              Cancel
+            </button>
+            <button type="button" @click="commitAddAttachmentModal()" :disabled="addAttachmentModal.uploading"
+              class="ui-btn ui-btn-primary px-5"
+              x-text="addAttachmentModal.isReplace ? 'Queue Replacement' : 'Add Attachment'"></button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
     <!-- Phase 16: Speaker & Audio System Test Generator Modal               -->
     <!-- Placed before Folder Picker so Folder Picker stacks cleanly above   -->
     <!-- =================================================================== -->
@@ -7399,7 +7667,16 @@
                   </div>
                   <div x-show="infoModal.data.attachments.length > 0" class="ui-list-group">
                     <template x-for="att in infoModal.data.attachments" :key="`att-${att.id}-${att.file_name}`">
-                      <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                      <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+                        <template x-if="Ed.isImageAttachmentMeta(att) && !Ed.isMp4File(infoModal.data)">
+                          <div x-data="{ previewFailed: false }" x-show="!previewFailed"
+                            class="h-10 w-10 shrink-0 overflow-hidden rounded-ui-sm border border-subtle bg-inset">
+                            <img :src="attachmentPreviewUrl(att, infoModal.data)"
+                              :alt="att.file_name" loading="lazy" decoding="async"
+                              @error="previewFailed = true"
+                              class="h-full w-full object-cover" />
+                          </div>
+                        </template>
                         <div class="min-w-0 flex-1">
                           <p class="break-all font-mono font-medium text-ink-primary" x-text="att.file_name"></p>
                           <p class="mt-0.5 break-words font-mono text-ink-muted"

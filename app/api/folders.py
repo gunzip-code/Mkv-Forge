@@ -59,7 +59,7 @@ async def list_folders_tree(
     request: Request,
     path: str = Query(default="/"),
     include_files: bool = Query(default=False),
-    kind: Literal["audio", "subtitles"] | None = Query(default=None),
+    kind: Literal["audio", "subtitles", "attachment"] | None = Query(default=None),
 ) -> FolderListResponse:
     """Return immediate subdirectories (and optional external track files) inside STORAGE_DIR."""
     storage_dir = request.app.state.settings.storage_dir

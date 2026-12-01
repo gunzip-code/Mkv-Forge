@@ -10,7 +10,7 @@ import shutil
 from typing import Any, Callable, Sequence
 
 from app.config import AppConstants
-from app.models.schemas import AttachmentInfo, JobConfig, ParsedTrackInfo
+from app.models.schemas import AddAttachmentConfig, AttachmentInfo, JobConfig, ParsedTrackInfo
 from app.services.ffmpeg_runner import LogCallback, ProcessCallback
 from app.services.processing_policy import (
     build_nice_preexec_fn,
@@ -99,6 +99,19 @@ def _append_delete_attachment_args(
         argv.extend(["--delete-attachment", uid_sel])
 
 
+def _append_add_attachment_args(
+    argv: list[str],
+    resolved_add_attachments: Sequence[tuple[AddAttachmentConfig, Path]],
+) -> None:
+    """Append `--attachment-name` / `--attachment-mime-type` / `--add-attachment` flags in strict order."""
+    for att_cfg, att_path in resolved_add_attachments:
+        argv.extend(["--attachment-name", att_cfg.attachment_name])
+        argv.extend(["--attachment-mime-type", att_cfg.mime_type])
+        if att_cfg.description and att_cfg.description.strip():
+            argv.extend(["--attachment-description", att_cfg.description.strip()])
+        argv.extend(["--add-attachment", str(att_path)])
+
+
 def can_use_instant_header_edit(
     source_path: Path,
     config: JobConfig,
@@ -170,6 +183,7 @@ def build_mkvpropedit_command(
     *,
     source_tracks: Sequence[ParsedTrackInfo] | None = None,
     source_attachments: Sequence[AttachmentInfo] | None = None,
+    resolved_add_attachments: Sequence[tuple[AddAttachmentConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
 ) -> list[str]:
     """Build a deterministic, shell-free `mkvpropedit` command for header, tag, attachment & track edits.
@@ -286,10 +300,20 @@ def build_mkvpropedit_command(
         for selector in track_selectors:
             argv.extend(["--tags", f"{selector}:"])
 
-    # Instant in-place attachment removal (full or selective; uses UID or descending IDs)
+    # Guardrail #3: emit --delete-attachment flags strictly BEFORE --add-attachment
     attachments_to_delete = _resolve_attachments_to_delete(config, source_attachments)
     if attachments_to_delete:
         _append_delete_attachment_args(argv, attachments_to_delete)
+
+    add_att_list = list(resolved_add_attachments or [])
+    if config.container.add_attachments and len(add_att_list) != len(
+        config.container.add_attachments
+    ):
+        raise ValueError(
+            "resolved_add_attachments must match config.container.add_attachments"
+        )
+    if add_att_list:
+        _append_add_attachment_args(argv, add_att_list)
 
     chapters_action = config.container.chapters_action
     if chapters_action == AppConstants.CHAPTER_ACTION_REPLACE:
@@ -313,6 +337,7 @@ async def run_mkvpropedit_edit(
     *,
     source_tracks: Sequence[ParsedTrackInfo] | None = None,
     source_attachments: Sequence[AttachmentInfo] | None = None,
+    resolved_add_attachments: Sequence[tuple[AddAttachmentConfig, Path]] | None = None,
     chapters_xml_path: Path | None = None,
     nice_increment: int = 0,
     use_ionice_idle: bool = False,
@@ -340,6 +365,7 @@ async def run_mkvpropedit_edit(
         config,
         source_tracks=source_tracks,
         source_attachments=source_attachments,
+        resolved_add_attachments=resolved_add_attachments,
         chapters_xml_path=chapters_xml_path,
     )
     if len(argv) <= 2:

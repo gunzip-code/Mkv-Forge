@@ -133,6 +133,49 @@ def get_thumbnail_cache_path(data_dir: Path, file_id: int, mtime: float) -> Path
     return thumbs_dir / f"thumb_{int(file_id)}_{mtime_tag}.img"
 
 
+def invalidate_thumbnail_cache_for_file(data_dir: Path, file_id: int) -> int:
+    """Evict all cached thumbnail versions for `file_id` (e.g. after cover art add/replace/delete)."""
+    thumbs_dir = data_dir / AppConstants.THUMBNAILS_SUBDIR_NAME
+    if not thumbs_dir.is_dir():
+        return 0
+    prefix = f"thumb_{int(file_id)}_"
+    removed = 0
+    for entry in thumbs_dir.iterdir():
+        if entry.is_file() and entry.name.startswith(prefix):
+            try:
+                entry.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+async def extract_attachment_preview_bytes(
+    media_path: Path,
+    attachment_id: int,
+) -> tuple[bytes, str] | None:
+    """Extract one embedded image attachment on demand with zero persistent server disk cache."""
+    if not media_path.is_file():
+        return None
+    max_bytes = AppConstants.MAX_ATTACHMENT_UPLOAD_MB * AppConstants.BYTES_PER_MIB
+    async with _EXTRACT_SEMAPHORE:
+        with tempfile.TemporaryDirectory(prefix="mkvforge_att_preview_") as tmp_dir:
+            out_path = Path(tmp_dir) / f"att_{int(attachment_id)}.bin"
+            cmd = build_mkvextract_attachment_command(media_path, int(attachment_id), out_path)
+            ok = await _run_extract_cmd(cmd, AppConstants.THUMBNAIL_EXTRACT_TIMEOUT_SEC)
+            if not ok or not out_path.is_file():
+                return None
+            try:
+                if out_path.stat().st_size > max_bytes:
+                    return None
+                raw = await asyncio.to_thread(out_path.read_bytes)
+            except OSError:
+                return None
+            if not is_valid_image_bytes(raw):
+                return None
+            return raw, detect_image_media_type(raw)
+
+
 def build_mkvextract_attachment_command(
     media_path: Path,
     attachment_id: int,

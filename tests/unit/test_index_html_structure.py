@@ -190,16 +190,16 @@ class TestIndexHtmlStructure:
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
         assert "/static/css/app.css?v=0.1.0-p19.1" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.15" in html
-        assert "/static/js/api.js?v=0.1.0-p19.13" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.17" in html
+        assert "/static/js/api.js?v=0.1.0-p19.14" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.1" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.8" in html
         assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
-        assert "/static/js/editor.js?v=0.1.0-p19.14" in html
-        assert "/static/js/app.js?v=0.1.0-p19.16" in html
+        assert "/static/js/editor.js?v=0.1.0-p19.15" in html
+        assert "/static/js/app.js?v=0.1.0-p19.20" in html
         assert "/static/js/batch.js?v=0.1.0-p19.14" in html
         assert html.index(
             "/static/js/job_lanes.js") < html.index("/static/js/app.js")
@@ -626,3 +626,18 @@ class TestIndexHtmlStructure:
         ):
             idx = html.index(marker)
             assert expected_z in html[idx : idx + 220], f"Expected {expected_z} on {marker}"
+
+    def test_embedded_attachment_preview_uses_component_method_not_unexposed_api_global(
+        self,
+    ) -> None:
+        """Alpine templates must never call unexposed `Api.*` directly; existing image previews use `attachmentPreviewUrl(att)`."""
+        html = _read_index_html()
+        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+
+        assert "Api." not in html, "Unexposed `Api.` reference found in index.html Alpine template"
+        assert '<template x-if="Ed.isImageAttachmentMeta(att) && !editorIsMp4">' in html
+        assert ':src="attachmentPreviewUrl(att)"' in html
+        assert '<template x-if="Ed.isImageAttachmentMeta(att) && !Ed.isMp4File(infoModal.data)">' in html
+        assert ':src="attachmentPreviewUrl(att, infoModal.data)"' in html
+        assert '@error="previewFailed = true"' in html
+        assert "attachmentPreviewUrl(att, targetFile = null)" in app_js

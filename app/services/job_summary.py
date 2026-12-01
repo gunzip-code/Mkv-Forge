@@ -264,6 +264,15 @@ def summarize_job_changes(
                     label=f"Kept {len(keep_att_ids)} {'attachment' if len(keep_att_ids) == 1 else 'attachments'}",
                 )
             )
+        added_atts = container.get("add_attachments")
+        if isinstance(added_atts, list) and len(added_atts) > 0:
+            att_count = len(added_atts)
+            changes.append(
+                JobChangeItem(
+                    kind="added",
+                    label=f"+ {att_count} {'attachment' if att_count == 1 else 'attachments'}",
+                )
+            )
         chapters_action = str(container.get("chapters_action") or "").strip().lower()
         chapters_list = container.get("chapters")
         if (

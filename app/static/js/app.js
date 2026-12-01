@@ -630,6 +630,11 @@
       addAudioModalOpen: false,
       addAudioDraft: null,
       importTrackModal: null,
+      addAttachmentModal: null,
+      cliPreview: { open: false, loading: false, error: null, data: null },
+      _cliPreviewTimer: null,
+      _cliPreviewReqSeq: 0,
+      _lastCliPreviewFingerprint: "",
       chaptersModal: null,
       _pendingOpenChaptersFileId: null,
 
@@ -778,6 +783,18 @@
               this._syncBodyScrollLock(locked);
             }
           );
+          this.$watch(
+            () => this.cliPreviewFingerprint,
+            (fp) => {
+              if (!fp) {
+                this._cancelScheduledCliPreview();
+                return;
+              }
+              if (fp !== this._lastCliPreviewFingerprint) {
+                this._scheduleCliPreviewRefresh();
+              }
+            }
+          );
         }
         this._syncBodyScrollLock(this.hasActiveModalOverlay);
 
@@ -811,6 +828,8 @@
               this.closeBatchModal();
             } else if (this.testMediaModalOpen) {
               this.closeTestMediaModal();
+            } else if (this.addAttachmentModal) {
+              this.closeAddAttachmentModal();
             } else if (this.importTrackModal) {
               this.closeImportTrackModal();
             } else if (this.chaptersModal) {
@@ -2219,6 +2238,23 @@
         return `${C.API.FILES}/${file.id}/thumbnail?v=${mtimeTag}`;
       },
 
+      attachmentPreviewUrl(att, targetFile = null) {
+        const file = targetFile || this.editorFile;
+        if (
+          !file ||
+          !file.id ||
+          !att ||
+          att.id === undefined ||
+          att.id === null
+        ) {
+          return "";
+        }
+        const mtimeNum = Math.floor(Number(file.mtime) || 0);
+        const version =
+          mtimeNum > 0 ? mtimeNum : String(file.scanned_at || "").trim();
+        return Api.buildAttachmentPreviewUrl(file.id, att.id, version);
+      },
+
       markThumbError(fileId) {
         if (!fileId) return;
         this.thumbLoadErrors = { ...this.thumbLoadErrors, [fileId]: true };
@@ -2915,6 +2951,437 @@
           this.$nextTick(scrollIntoView);
         } else {
           Promise.resolve().then(scrollIntoView);
+        }
+      },
+
+      get cliPreviewFingerprint() {
+        if (
+          !this.editor ||
+          !this.editorFile ||
+          !this.editor.advancedOpen ||
+          !this.cliPreview ||
+          !this.cliPreview.open
+        ) {
+          return "";
+        }
+        try {
+          return JSON.stringify(Ed.buildJobRequestPayload(this.editor, this.editorFile));
+        } catch (_err) {
+          return "";
+        }
+      },
+
+      _cancelScheduledCliPreview() {
+        if (this._cliPreviewTimer !== null) {
+          clearTimeout(this._cliPreviewTimer);
+          this._cliPreviewTimer = null;
+        }
+      },
+
+      _resetCliPreview() {
+        this._cancelScheduledCliPreview();
+        this._cliPreviewReqSeq = (this._cliPreviewReqSeq || 0) + 1;
+        this._lastCliPreviewFingerprint = "";
+        this.cliPreview = { open: false, loading: false, error: null, data: null };
+      },
+
+      _scheduleCliPreviewRefresh() {
+        this._cancelScheduledCliPreview();
+        const delayMs =
+          (C.CLI_PREVIEW && Number(C.CLI_PREVIEW.DEBOUNCE_MS)) || 180;
+        this._cliPreviewTimer = setTimeout(() => {
+          this._cliPreviewTimer = null;
+          if (
+            this.editor &&
+            this.editorFile &&
+            this.editor.advancedOpen &&
+            this.cliPreview &&
+            this.cliPreview.open
+          ) {
+            this.refreshCliPreview();
+          }
+        }, delayMs);
+      },
+
+      toggleCliPreviewPanel() {
+        if (!this.editor || !this.editorFile) return;
+        const willOpen = !this.cliPreview.open;
+        this.cliPreview = { ...this.cliPreview, open: willOpen };
+        if (willOpen) {
+          this.refreshCliPreview();
+        } else {
+          this._cancelScheduledCliPreview();
+        }
+      },
+
+      async refreshCliPreview() {
+        if (!this.editor || !this.editorFile) return;
+        this._cancelScheduledCliPreview();
+        const reqSeq = (this._cliPreviewReqSeq || 0) + 1;
+        this._cliPreviewReqSeq = reqSeq;
+
+        let payload;
+        try {
+          payload = Ed.buildJobRequestPayload(this.editor, this.editorFile);
+          this._lastCliPreviewFingerprint = JSON.stringify(payload);
+        } catch (err) {
+          this.cliPreview = {
+            ...this.cliPreview,
+            loading: false,
+            error: (err && err.message) || "Unable to build CLI preview payload.",
+            data: null,
+          };
+          return;
+        }
+
+        this.cliPreview = {
+          ...this.cliPreview,
+          open: true,
+          loading: true,
+          error: null,
+        };
+        try {
+          const data = await Api.previewJobCommand(payload);
+          if (
+            reqSeq !== this._cliPreviewReqSeq ||
+            !this.editor ||
+            !this.cliPreview ||
+            !this.cliPreview.open
+          ) {
+            return;
+          }
+          this.cliPreview = {
+            ...this.cliPreview,
+            loading: false,
+            error: null,
+            data,
+          };
+        } catch (err) {
+          if (
+            reqSeq !== this._cliPreviewReqSeq ||
+            !this.editor ||
+            !this.cliPreview ||
+            !this.cliPreview.open
+          ) {
+            return;
+          }
+          this.cliPreview = {
+            ...this.cliPreview,
+            loading: false,
+            error: (err && err.message) || "Failed to generate CLI preview.",
+            data: null,
+          };
+        }
+      },
+
+      async copyCliCommand(text) {
+        const value = String(text || "").trim();
+        if (!value) return;
+        try {
+          if (
+            typeof navigator !== "undefined" &&
+            navigator.clipboard &&
+            typeof navigator.clipboard.writeText === "function"
+          ) {
+            await navigator.clipboard.writeText(value);
+            this.showToast("CLI command copied to clipboard.", "success");
+            return;
+          }
+        } catch (_err) {
+          // Fall through to notice
+        }
+        this.showToast("Copy unavailable in this browser context.", "error");
+      },
+
+      _revokeObjectUrl(url) {
+        if (url && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          try {
+            URL.revokeObjectURL(url);
+          } catch (_err) {
+            // Ignore revoke failures
+          }
+        }
+      },
+
+      _cleanupEditorAttachmentPreviews({ deleteStagedUploads = false } = {}) {
+        if (!this.editor || !Array.isArray(this.editor.addedAttachments)) return;
+        for (const att of this.editor.addedAttachments) {
+          if (att && att.previewObjectUrl) {
+            this._revokeObjectUrl(att.previewObjectUrl);
+            att.previewObjectUrl = null;
+          }
+          if (
+            deleteStagedUploads &&
+            att &&
+            att.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD &&
+            att.uploadId
+          ) {
+            Api.deleteUploadedTrack(att.uploadId).catch(() => {});
+            att.uploadId = null;
+          }
+        }
+      },
+
+      openAddAttachmentModal(replaceAtt = null) {
+        if (!this.editor || !this.editorFile || this.isEditorFileBusy) return;
+        const isReplace = Boolean(replaceAtt && replaceAtt.id !== undefined);
+        const origName = isReplace ? String(replaceAtt.file_name || "").trim() : "";
+        const initialDir = Ed.normalizeDisplayFolder(this.editorFile.folder);
+        this.addAttachmentModal = {
+          isReplace,
+          replaceAttachmentId: isReplace ? replaceAtt.id : null,
+          replaceOriginalName: origName,
+          source: C.EXTERNAL_TRACKS.SOURCE_UPLOAD,
+          path: "",
+          uploadId: null,
+          originalFilename: "",
+          attachmentName: origName,
+          mimeType: "",
+          description: isReplace ? String(replaceAtt.description || "") : "",
+          sizeBytes: 0,
+          useCoverPreset: isReplace ? /^cover\./i.test(origName) : true,
+          previewObjectUrl: null,
+          previewStorageUrl: null,
+          storageDir: initialDir,
+          storageSubfolders: [],
+          storageFiles: [],
+          storageLoading: false,
+          storageError: null,
+          uploading: false,
+          uploadProgress: 0,
+          error: null,
+        };
+      },
+
+      closeAddAttachmentModal() {
+        const modal = this.addAttachmentModal;
+        this.addAttachmentModal = null;
+        if (!modal) return;
+        if (modal.previewObjectUrl) {
+          this._revokeObjectUrl(modal.previewObjectUrl);
+        }
+        if (modal.uploadId) {
+          Api.deleteUploadedTrack(modal.uploadId).catch(() => {});
+        }
+      },
+
+      async loadAddAttachmentStorageDir(rawDir = null) {
+        if (!this.addAttachmentModal) return;
+        const dir = FT.normalizeFolderPath(
+          rawDir !== null ? rawDir : this.addAttachmentModal.storageDir
+        );
+        this.addAttachmentModal.storageDir = dir;
+        this.addAttachmentModal.storageLoading = true;
+        this.addAttachmentModal.storageError = null;
+        try {
+          const data = await Api.listFolders(dir, {
+            includeFiles: true,
+            kind: C.ATTACHMENTS.UPLOAD_KIND,
+          });
+          if (!this.addAttachmentModal) return;
+          this.addAttachmentModal.storageDir = data.path || dir;
+          this.addAttachmentModal.storageSubfolders = data.entries || [];
+          this.addAttachmentModal.storageFiles = data.files || [];
+        } catch (err) {
+          if (this.addAttachmentModal) {
+            this.addAttachmentModal.storageError =
+              (err && err.message) || "Failed to browse storage folder.";
+          }
+        } finally {
+          if (this.addAttachmentModal) {
+            this.addAttachmentModal.storageLoading = false;
+          }
+        }
+      },
+
+      _applyAttachmentNamingDefaults(modal, pickedFilename) {
+        const isImg = Ed.isImageFilename(pickedFilename);
+        if (modal.isReplace && modal.replaceOriginalName) {
+          modal.attachmentName =
+            isImg && modal.useCoverPreset
+              ? Ed.buildCoverAttachmentName(pickedFilename)
+              : Ed.buildReplacementAttachmentName(modal.replaceOriginalName, pickedFilename);
+        } else if (isImg && modal.useCoverPreset) {
+          modal.attachmentName = Ed.buildCoverAttachmentName(pickedFilename);
+        } else {
+          modal.attachmentName = pickedFilename;
+        }
+      },
+
+      toggleAttachmentCoverPreset() {
+        const modal = this.addAttachmentModal;
+        if (!modal || !modal.originalFilename) return;
+        this._applyAttachmentNamingDefaults(modal, modal.originalFilename);
+      },
+
+      selectStorageAttachmentFile(fileEntry) {
+        const modal = this.addAttachmentModal;
+        if (!modal || !fileEntry) return;
+        if (modal.previewObjectUrl) {
+          this._revokeObjectUrl(modal.previewObjectUrl);
+          modal.previewObjectUrl = null;
+        }
+        if (modal.uploadId) {
+          Api.deleteUploadedTrack(modal.uploadId).catch(() => {});
+          modal.uploadId = null;
+        }
+        modal.source = C.EXTERNAL_TRACKS.SOURCE_STORAGE;
+        modal.path = fileEntry.path;
+        modal.originalFilename = fileEntry.name;
+        modal.sizeBytes = Number(fileEntry.size_bytes || 0);
+        modal.mimeType = Ed.detectAttachmentMimeType(fileEntry.name);
+        modal.error = null;
+        modal.previewStorageUrl = Ed.isImageFilename(fileEntry.name)
+          ? Api.buildOtherFileThumbnailUrl(fileEntry.path)
+          : null;
+        this._applyAttachmentNamingDefaults(modal, fileEntry.name);
+      },
+
+      async handleAttachmentUploadFileChange(event) {
+        const modal = this.addAttachmentModal;
+        if (!modal) return;
+        const input = event && event.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+
+        const maxBytes = C.ATTACHMENTS.MAX_UPLOAD_MB * 1024 * 1024;
+        if (file.size > maxBytes) {
+          modal.error = `Attachment exceeds ${C.ATTACHMENTS.MAX_UPLOAD_MB} MB limit.`;
+          return;
+        }
+
+        const prevUploadId = modal.uploadId;
+        if (modal.previewObjectUrl) {
+          this._revokeObjectUrl(modal.previewObjectUrl);
+          modal.previewObjectUrl = null;
+        }
+        modal.previewStorageUrl = null;
+        modal.uploading = true;
+        modal.uploadProgress = 0;
+        modal.error = null;
+
+        let localObjectUrl = null;
+        if (
+          Ed.isImageFilename(file.name) &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          localObjectUrl = URL.createObjectURL(file);
+          modal.previewObjectUrl = localObjectUrl;
+        }
+
+        try {
+          const staged = await Api.uploadExternalTrack(
+            C.ATTACHMENTS.UPLOAD_KIND,
+            file,
+            (pct) => {
+              if (this.addAttachmentModal) {
+                this.addAttachmentModal.uploadProgress = pct;
+              }
+            }
+          );
+          if (!this.addAttachmentModal) {
+            if (localObjectUrl) this._revokeObjectUrl(localObjectUrl);
+            Api.deleteUploadedTrack(staged.upload_id).catch(() => {});
+            return;
+          }
+          if (prevUploadId) {
+            Api.deleteUploadedTrack(prevUploadId).catch(() => {});
+          }
+          this.addAttachmentModal.source = C.EXTERNAL_TRACKS.SOURCE_UPLOAD;
+          this.addAttachmentModal.uploadId = staged.upload_id;
+          this.addAttachmentModal.path = "";
+          this.addAttachmentModal.originalFilename = staged.original_filename;
+          this.addAttachmentModal.sizeBytes = Number(staged.size_bytes || 0);
+          this.addAttachmentModal.mimeType = Ed.detectAttachmentMimeType(
+            staged.original_filename
+          );
+          this.addAttachmentModal.uploadProgress = 100;
+          this._applyAttachmentNamingDefaults(
+            this.addAttachmentModal,
+            staged.original_filename
+          );
+        } catch (err) {
+          if (localObjectUrl) {
+            this._revokeObjectUrl(localObjectUrl);
+            if (this.addAttachmentModal) {
+              this.addAttachmentModal.previewObjectUrl = null;
+            }
+          }
+          if (this.addAttachmentModal) {
+            this.addAttachmentModal.error =
+              (err && err.message) || "Failed to upload attachment.";
+          }
+        } finally {
+          if (this.addAttachmentModal) {
+            this.addAttachmentModal.uploading = false;
+          }
+          if (input) input.value = "";
+        }
+      },
+
+      commitAddAttachmentModal() {
+        const modal = this.addAttachmentModal;
+        if (!this.editor || !modal || modal.uploading) return;
+        if (modal.source === C.EXTERNAL_TRACKS.SOURCE_STORAGE && !modal.path) {
+          modal.error = "Select an image or font file from storage.";
+          return;
+        }
+        if (modal.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD && !modal.uploadId) {
+          modal.error = "Upload an image or font file first.";
+          return;
+        }
+        const cleanName = String(modal.attachmentName || "").trim();
+        if (!cleanName || cleanName.includes("/") || cleanName.includes("\\") || cleanName.startsWith(".")) {
+          modal.error = "Enter a valid attachment filename (e.g. cover.jpg or Font.ttf).";
+          return;
+        }
+
+        if (modal.isReplace && modal.replaceAttachmentId !== null) {
+          const target = (this.editor.attachments || []).find(
+            (a) => a.id === modal.replaceAttachmentId
+          );
+          if (target) target.enabled = false;
+        }
+
+        const seq = this.editor.nextAttachmentSeq || 1;
+        this.editor.nextAttachmentSeq = seq + 1;
+        this.editor.addedAttachments = [
+          ...(this.editor.addedAttachments || []),
+          {
+            id: `att-${seq}`,
+            source: modal.source,
+            path: modal.source === C.EXTERNAL_TRACKS.SOURCE_STORAGE ? modal.path : null,
+            uploadId: modal.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD ? modal.uploadId : null,
+            originalFilename: modal.originalFilename,
+            attachmentName: cleanName,
+            mimeType: modal.mimeType || Ed.detectAttachmentMimeType(cleanName),
+            description: String(modal.description || "").trim(),
+            sizeBytes: Number(modal.sizeBytes || 0),
+            previewObjectUrl: modal.previewObjectUrl || null,
+            previewUrl: modal.previewObjectUrl || modal.previewStorageUrl || null,
+            replacesId: modal.replaceAttachmentId,
+          },
+        ];
+
+        // Ownership of uploadId & previewObjectUrl transferred to editor.addedAttachments
+        this.addAttachmentModal = null;
+      },
+
+      removeAddedAttachment(attId) {
+        if (!this.editor || !Array.isArray(this.editor.addedAttachments)) return;
+        const idx = this.editor.addedAttachments.findIndex((a) => a.id === attId);
+        if (idx === -1) return;
+        const [removed] = this.editor.addedAttachments.splice(idx, 1);
+        if (removed && removed.previewObjectUrl) {
+          this._revokeObjectUrl(removed.previewObjectUrl);
+        }
+        if (
+          removed &&
+          removed.source === C.EXTERNAL_TRACKS.SOURCE_UPLOAD &&
+          removed.uploadId
+        ) {
+          Api.deleteUploadedTrack(removed.uploadId).catch(() => {});
         }
       },
 
@@ -3906,6 +4373,11 @@
 
       confirmDiscardEditorChanges() {
         this.editorDiscardConfirmOpen = false;
+        if (this.addAttachmentModal) {
+          this.closeAddAttachmentModal();
+        }
+        this._cleanupEditorAttachmentPreviews({ deleteStagedUploads: true });
+        this._resetCliPreview();
         this._scheduleMobileNavSync();
         this.backToParentFolder();
       },
@@ -5438,6 +5910,11 @@
         if (this.chaptersModal) {
           this.closeChaptersModal();
         }
+        if (this.addAttachmentModal) {
+          this.closeAddAttachmentModal();
+        }
+        this._cleanupEditorAttachmentPreviews();
+        this._resetCliPreview();
         this.folderPickerOpen = false;
         this.folderTree = null;
         this._syncBodyScrollLock(true);
@@ -7508,6 +7985,8 @@
         this.editorConflictMessage = null;
         try {
           const updated = await Api.rescanFile(this.editorFile.id);
+          this._cleanupEditorAttachmentPreviews();
+          this._resetCliPreview();
           this.editorFile = updated;
           this.editor = Ed.createEditorState(updated, this.userSettings);
           this.loadDashboard();

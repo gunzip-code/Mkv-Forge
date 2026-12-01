@@ -4,7 +4,7 @@
   # MKV Forge
 
   **The friendly, self-hosted media workshop for your movie & TV library.**  
-  Fix surround sound, clean up messy movie titles, and manage subtitles right from your phone or computer—with zero video quality loss.
+  Fix surround sound, clean up messy titles, build chapters, and manage subtitles right from your phone or computer—with zero video quality loss.
 
   <p>
     <a href="https://buymeacoffee.com/cranbear" target="_blank">
@@ -39,11 +39,12 @@ See your entire collection at a glance *(shown above)*—how much storage is use
 
 ---
 
-### 2. Built-In Library Explorer (List View & Cover-Art Grid View)
+### 2. Built-In Library Explorer, File Info & Integrity Checks
 Browse your folders directly in the browser without copying files back and forth:
-* **Detailed List View:** Scan resolution, video format, HDR/Dolby Vision status, audio tracks, and subtitle counts at a glance, or filter by sound format with a single tap.
-* **Cover-Art Grid View:** Switch to **Grid View** to browse your folders as visual tiles—automatically displaying embedded container/MKV cover artwork (poster or album art) when present.
-* **Full File Manager:** Create folders and **Rename, Move, Duplicate, or Delete** files right from your browser or phone.
+* **List View & Cover-Art Grid View:** Check resolution, video format, audio tracks, and subtitle counts at a glance, or switch to **Grid View** to browse movies and folders as cover-art tiles.
+* **Accurate Media Info:** Tap any file's info view to see what's actually inside—including **Dolby Atmos**, **DTS:X**, **HDR10+**, **Dolby Vision**, track sizes, embedded posters, and sidecar `.srt` subtitles.
+* **Verify Broken Downloads:** Run a **Quick Check** (fast container scan) or **Deep Decode** check on any file or selection to catch corrupt downloads before movie night.
+* **Full File Manager:** Create folders and **Rename, Copy, Move, Duplicate, or Delete** files right from your browser or phone.
 
 <p align="center">
   <img src="docs/screenshots/library-explorer.png" alt="MKV Forge Library Explorer" width="92%" />
@@ -51,12 +52,12 @@ Browse your folders directly in the browser without copying files back and forth
 
 ---
 
-### 3. All-in-One File Editor & One-Click Dolby Audio Converter
-Open any `.mkv` or `.mp4` file to inspect and fix everything in one place:
-* **Recommended Audio for Your Sound System:** Click **`+ Add / Convert`** to create a compatible **Dolby Digital Plus (`E-AC-3`)**, **Dolby Digital (`AC-3`)**, **AAC**, **Opus**, or **FLAC** track tailored to your TV, soundbar, or home theater receiver. Keep both audio tracks or replace the original automatically.
-* **One-Tap `Smart fill` & Metadata Cleanup:** Opening a file automatically prepares a clean slate by stripping junk container titles and extra tags while keeping your chapters intact. Tap **`Smart fill all`** to give every track a clean, readable label (like `EAC3 5.1 • 640k • eng • muxed`).
-* **Keep, Reorder & Import Tracks:** Toggle tracks on or off, reorder them, fix language tags, mark **Default** / **Forced** subtitles, or upload external **Subtitles** (`.srt`, `.ass`, `.vtt`, `.sup`) and **Audio** files straight from your device.
-* **Safe Output Choices:** Choose **Keep Both** (creates a `.remux.mkv` copy while leaving your original file untouched), **Replace Original** (safely swaps only after the new file finishes cleanly), or **Save As…**.
+### 3. All-in-One File Editor, Instant Edits & Audio Converter
+Open any `.mkv` or `.mp4` file to fix audio, subtitles, metadata, and artwork in one place:
+* **Instant Edits (<1 Second):** Changing titles, languages (including regional tags like Latin American Spanish or Brazilian Portuguese), default/forced/commentary/SDH flags, chapters, tags, or cover art updates `.mkv` files **in place in under a second**—even on a 50 GB 4K movie, and even when moving a file with **Save As + Delete original**.
+* **One-Click Surround Sound Fixes:** Click **`+ Add / Convert`** to add a compatible **Dolby Digital Plus (`E-AC-3`)**, **Dolby Digital (`AC-3`)**, **AAC**, **Opus**, or **FLAC** track matched to your TV, soundbar, or receiver. Keep the original track alongside it or replace it automatically.
+* **Subtitles, Cover Art & Cleanup:** Toggle or reorder tracks, tap **`Smart fill all`** for clean track names, convert styled `.ass`/`.vtt` subtitles to universal `.srt`, extract embedded subtitles to sidecar `.srt` files, or add/replace embedded cover art (`cover.jpg`) and fonts with live thumbnail previews.
+* **Safe Output Choices & Command Preview:** Choose **Keep Both** (leaves your original untouched), **Replace Original**, or **Save As…** (with optional move/delete original). Power users can also inspect the exact `mkvpropedit` / `mkvmerge` / `ffmpeg` commands live under **Advanced Settings** before running.
 
 <p align="center">
   <img src="docs/screenshots/file-editor.png" alt="MKV Forge File Editor and Audio Converter" width="92%" />
@@ -64,8 +65,20 @@ Open any `.mkv` or `.mp4` file to inspect and fix everything in one place:
 
 ---
 
-### 4. Built-In Speaker & Audio System Test Generator
-Not sure if your TV, soundbar, or receiver actually supports **Dolby Digital Plus 5.1**, **Lossless 7.1**, or **AAC 5.1**? Generate a short, speaker-by-speaker test clip directly into your library folder and play it on your TV to verify every speaker channel before converting your movies.
+### 4. Visual Chapter Editor & Scene Picker
+Add or fix chapters on movies that don't have them—no guessing timestamps by hand:
+* **Tap-to-Preview Timeline:** Tap anywhere on the movie timeline to preview frames (`-15s` / selected / `+15s`), fine-tune to the exact second, and label chapters with one-tap chips (`Intro`, `Opening`, `Intermission`, `Song`, `Credits`).
+* **Scan Scenes Grid:** Generate a visual contact sheet across the whole movie (`12`, `24`, or `40` frames) and tap the scenes you want to turn into chapters.
+* **Quick Skip & Text / Import:** Drop automatic chapters every 5, 10, or 15 minutes, or open **Text / Import** to edit existing chapters as plain text, copy them out, or import YouTube timestamps, OGG `.txt`, Matroska `.xml`, or `.csv` files.
+
+<p align="center">
+  <img src="docs/screenshots/chapter-generator.png" alt="MKV Forge Visual Chapter Editor, Scan Scenes Grid, and Text Import" width="92%" />
+</p>
+
+---
+
+### 5. Built-In Speaker & Surround Sound Test Generator
+Not sure if your TV, soundbar, or receiver actually plays **Dolby Digital Plus 5.1**, **Lossless 7.1**, or **AAC 5.1**? Generate a short speaker-by-speaker test clip right into your library folder and play it on your TV to verify every channel before converting your movies.
 
 <p align="center">
   <img src="docs/screenshots/audio-test-generator.png" alt="MKV Forge Speaker and Audio Test Generator" width="92%" />
@@ -73,11 +86,11 @@ Not sure if your TV, soundbar, or receiver actually supports **Dolby Digital Plu
 
 ---
 
-### 5. Personalized Appearance, Sound Profile & Zero-Maintenance Storage
-Tailor MKV Forge to your household in **Settings**:
-* **Dark & Light Modes + 6 Accent Colors:** Switch between Dark, Light, or System theme, pick from 6 accent colors (`Blue`, `Indigo`, `Emerald`, `Violet`, `Rose`, `Amber`), adjust interface **Font Size Scale** (`85%`–`125%`), and toggle **Grid View Cover Art**.
-* **Household Sound System Profile:** Pick your setup once (TV Speakers, Dolby ARC Soundbar, Optical Receiver, or eARC 7.1 AVR) so MKV Forge knows which files in your library need audio conversion.
-* **Hands-Free Cleanup & Optional Sign-In:** Run in simple passwordless homelab mode or enable **Local Sign-In** with user accounts and API keys, plus automatic background database and temp-file cleanup.
+### 6. Personalization, Sound Profile & Batch Processing
+Set up MKV Forge once to fit your home setup:
+* **Batch Processing & Saved Rules:** Select an entire TV season or folder, apply a saved template (like keeping English tracks, adding Dolby Digital Plus 5.1, and stripping release tags), preview what will change on every file, and let the queue run automatically.
+* **Household Sound Profile:** Pick your playback setup once (TV Speakers, HDMI ARC Soundbar, Optical Receiver, or eARC 7.1 AVR) so MKV Forge highlights only the files that actually need audio conversion.
+* **Clean, Customizable Interface:** Dark, Light, or System theme with custom accent colors, adjustable text size, cover-art tiles, optional **Local Sign-In** with API keys, and automatic background cleanup.
 
 <p align="center">
   <img src="docs/screenshots/settings.png" alt="MKV Forge Settings and Appearance Customization" width="92%" />
@@ -286,7 +299,7 @@ If **Local Sign-In** is enabled:
 
 ## Development Transparency
 
-MKV Forge is built with LLM assistance. I design the architecture and features, manually review the code, and test changes against my own media library—backed by an automated suite of 950+ unit and integration tests (~87% backend line coverage). Everything is open-source, so you can inspect the code or build the Docker image yourself.
+MKV Forge is built with LLM assistance. I design the architecture and features, manually review the code, and test changes against my own media library—backed by an automated suite of 1,300+ unit and integration tests. Everything is open-source, so you can inspect the code or build the Docker image yourself.
 
 ## Privacy
 

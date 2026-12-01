@@ -337,6 +337,8 @@
           shiftDraftSec: "",
           pasteText: "",
           pasteFilename: null,
+          pasteSource: C.CHAPTERS.TEXT_SOURCE.CUSTOM,
+          pastePrefilledSnapshot: "",
           pasteBusy: false,
           pasteError: null,
           pasteWarnings: [],
@@ -936,6 +938,9 @@
           modal.drawer === drawerName ? DRAWER_MAIN : drawerName;
         this._resetChapterToolbarModes();
         modal.drawer = nextDrawer;
+        if (nextDrawer === DRAWER_PASTE) {
+          this._syncChapterPasteDrawerFromCurrent();
+        }
         if (
           nextDrawer === DRAWER_SCAN_SCENES &&
           modal.hasVideo &&
@@ -1072,20 +1077,137 @@
         modal.quickSkipCustomMin = "";
       },
 
-      async onChapterFileSelected(event) {
+      _syncChapterPasteDrawerFromCurrent() {
         const modal = this.chaptersModal;
-        const file = event && event.target && event.target.files ? event.target.files[0] : null;
-        if (!modal || !file) return;
-        if (file.size > C.CHAPTERS.MAX_UPLOAD_BYTES) {
-          modal.pasteError = "Chapter file is too large (max 512 KB).";
+        if (!modal) return;
+        const hasExisting = Array.isArray(modal.chapters) && modal.chapters.length > 0;
+        const serialized = hasExisting
+          ? Ch.formatChaptersAsEditableText(_plainEntries(modal.chapters))
+          : "";
+        modal.pasteText = serialized;
+        modal.pastePrefilledSnapshot = serialized;
+        modal.pasteSource = hasExisting
+          ? C.CHAPTERS.TEXT_SOURCE.CURRENT
+          : C.CHAPTERS.TEXT_SOURCE.CUSTOM;
+        modal.pasteFilename = null;
+        modal.pasteError = null;
+        modal.pasteWarnings = [];
+      },
+
+      chapterPasteHasText() {
+        const modal = this.chaptersModal;
+        return Boolean(modal && String(modal.pasteText || "").trim().length > 0);
+      },
+
+      chapterPasteCanReset() {
+        const modal = this.chaptersModal;
+        if (!modal || !Array.isArray(modal.chapters) || modal.chapters.length === 0) {
+          return false;
+        }
+        return (
+          modal.pasteSource !== C.CHAPTERS.TEXT_SOURCE.CURRENT ||
+          modal.pasteText !== modal.pastePrefilledSnapshot
+        );
+      },
+
+      chapterPasteShowsAppendAndReplace() {
+        const modal = this.chaptersModal;
+        return Boolean(
+          modal &&
+            Array.isArray(modal.chapters) &&
+            modal.chapters.length > 0 &&
+            modal.pasteSource !== C.CHAPTERS.TEXT_SOURCE.CURRENT
+        );
+      },
+
+      onChapterPasteInput() {
+        const modal = this.chaptersModal;
+        if (!modal) return;
+        modal.pasteError = null;
+        if (
+          modal.pasteSource === C.CHAPTERS.TEXT_SOURCE.CURRENT &&
+          String(modal.pasteText || "").trim() === ""
+        ) {
+          modal.pasteSource = C.CHAPTERS.TEXT_SOURCE.CUSTOM;
+        }
+      },
+
+      clearChapterPasteText() {
+        const modal = this.chaptersModal;
+        if (!modal) return;
+        modal.pasteText = "";
+        modal.pasteFilename = null;
+        modal.pasteError = null;
+        modal.pasteWarnings = [];
+        modal.pasteSource = C.CHAPTERS.TEXT_SOURCE.CUSTOM;
+
+        const focusTextarea = () => {
+          const el = this.$refs && this.$refs.chapterPasteTextarea;
+          if (el && typeof el.focus === "function") {
+            el.focus();
+          }
+        };
+        if (typeof this.$nextTick === "function") {
+          this.$nextTick(focusTextarea);
+        } else {
+          focusTextarea();
+        }
+      },
+
+      resetChapterPasteToCurrent() {
+        const modal = this.chaptersModal;
+        if (!modal || !Array.isArray(modal.chapters) || modal.chapters.length === 0) {
           return;
         }
+        this._syncChapterPasteDrawerFromCurrent();
+      },
+
+      async copyChapterPasteText() {
+        const modal = this.chaptersModal;
+        if (!modal) return;
+        const value = String(modal.pasteText || "").trim();
+        if (!value) return;
         try {
+          if (
+            typeof navigator !== "undefined" &&
+            navigator.clipboard &&
+            typeof navigator.clipboard.writeText === "function"
+          ) {
+            await navigator.clipboard.writeText(value);
+            if (typeof this.showToast === "function") {
+              this.showToast("Chapters copied to clipboard.", "success");
+            }
+            return;
+          }
+        } catch (_err) {
+          // Fall through to unavailable notice
+        }
+        if (typeof this.showToast === "function") {
+          this.showToast("Copy unavailable in this browser context.", "error");
+        }
+      },
+
+      async onChapterFileSelected(event) {
+        const modal = this.chaptersModal;
+        const input = event && event.target ? event.target : null;
+        const file = input && input.files ? input.files[0] : null;
+        if (!modal || !file) return;
+        try {
+          if (file.size > C.CHAPTERS.MAX_UPLOAD_BYTES) {
+            modal.pasteError = "Chapter file is too large (max 512 KB).";
+            return;
+          }
           modal.pasteText = await file.text();
           modal.pasteFilename = file.name || null;
+          modal.pasteSource = C.CHAPTERS.TEXT_SOURCE.FILE;
           modal.pasteError = null;
+          modal.pasteWarnings = [];
         } catch (_err) {
           modal.pasteError = "Could not read selected file.";
+        } finally {
+          if (input) {
+            input.value = "";
+          }
         }
       },
 
@@ -1124,6 +1246,8 @@
           modal.drawer = DRAWER_MAIN;
           modal.pasteText = "";
           modal.pasteFilename = null;
+          modal.pastePrefilledSnapshot = "";
+          modal.pasteSource = C.CHAPTERS.TEXT_SOURCE.CUSTOM;
         } catch (err) {
           if (this.chaptersModal) {
             this.chaptersModal.pasteError =

@@ -275,6 +275,18 @@
     return `${lines.join("\n")}\n`;
   }
 
+  function formatChaptersAsEditableText(chapters) {
+    const normalized = sortAndNormalizeChapters(chapters);
+    if (normalized.length === 0) return "";
+    return normalized
+      .map((item) => {
+        const hasMs = item.start_ms % UNITS.MS_PER_SEC !== 0;
+        const ts = formatChapterTime(item.start_ms, { includeMs: hasMs });
+        return `${ts} ${item.title}`;
+      })
+      .join("\n");
+  }
+
   function exportChaptersAsXml(chapters, language = CHAPTERS.DEFAULT_LANGUAGE) {
     const normalized = sortAndNormalizeChapters(chapters);
     if (normalized.length === 0) return "";
@@ -344,6 +356,7 @@
     shiftAllChapters,
     buildVideoFingerprint,
     exportChaptersAsOggText,
+    formatChaptersAsEditableText,
     exportChaptersAsXml,
     areChapterListsEqual,
   });

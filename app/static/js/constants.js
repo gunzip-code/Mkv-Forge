@@ -1017,6 +1017,11 @@ window.MKVForgeConstants = Object.freeze({
     EDITION_UID: 1,
     ATOM_UID_BASE: 1000001,
     IMPORT_ACCEPT: ".xml,.txt,.csv",
+    TEXT_SOURCE: Object.freeze({
+      CURRENT: "current",
+      CUSTOM: "custom",
+      FILE: "file",
+    }),
   }),
 
   SCENE_PICKER: Object.freeze({

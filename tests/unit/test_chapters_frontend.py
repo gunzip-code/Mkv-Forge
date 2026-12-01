@@ -76,6 +76,9 @@ class TestChaptersFrontendConstantsAndApi:
         if (JSON.stringify(C.CHAPTERS.QUICK_INTERVALS_MIN) !== "[5,10,15]") throw new Error("QUICK_INTERVALS_MIN mismatch");
         if (JSON.stringify(C.CHAPTERS.QUICK_NAME_CHIPS) !== '["Intro","Opening","Intermission","Song","Credits"]') throw new Error("QUICK_NAME_CHIPS mismatch");
         if (JSON.stringify(C.CHAPTERS.NUDGE_STEPS_SEC) !== "[-30,-5,-1,1,5,30]") throw new Error("NUDGE_STEPS_SEC mismatch");
+        if (C.CHAPTERS.TEXT_SOURCE.CURRENT !== "current" || C.CHAPTERS.TEXT_SOURCE.CUSTOM !== "custom" || C.CHAPTERS.TEXT_SOURCE.FILE !== "file") {{
+          throw new Error("TEXT_SOURCE mismatch");
+        }}
         if (C.SCENE_PICKER.PEEK_OFFSET_SEC !== 15) throw new Error("PEEK_OFFSET_SEC mismatch");
         if (C.SCENE_PICKER.EOF_MARGIN_MS !== 500) throw new Error("EOF_MARGIN_MS mismatch");
         if (JSON.stringify(C.SCENE_PICKER.SCAN_DENSITY_PRESETS) !== "[12,24,40]") throw new Error("SCAN_DENSITY_PRESETS mismatch");
@@ -300,13 +303,26 @@ class TestChaptersPureEngine:
         if (Ch.areChapterListsEqual([{{ start_ms: 0, title: "A" }}], [])) throw new Error("Expected unequal lengths");
         if (Ch.areChapterListsEqual([{{ start_ms: 0, title: "A" }}], [{{ start_ms: 0, title: "B" }}])) throw new Error("Expected unequal titles");
 
-        // 13. exportChaptersAsOggText & exportChaptersAsXml (empty, escaping, invalid lang fallback)
+        // 13. exportChaptersAsOggText, formatChaptersAsEditableText & exportChaptersAsXml
         eq(Ch.exportChaptersAsOggText([]), "", "export ogg empty");
+        eq(Ch.formatChaptersAsEditableText([]), "", "editable text empty");
+        eq(Ch.formatChaptersAsEditableText(null), "", "editable text null");
         eq(Ch.exportChaptersAsXml([]), "", "export xml empty");
         const sampleExport = [
           {{ start_ms: 0, title: "Tom & Jerry's <Intro>" }},
           {{ start_ms: 90500, title: 'Scene "Two"' }},
         ];
+        const editableSample = [
+          {{ start_ms: 0, title: "Intro" }},
+          {{ start_ms: 290000, title: "Opening Credits" }},
+          {{ start_ms: 750500, title: "Act I" }},
+        ];
+        const editableText = Ch.formatChaptersAsEditableText(editableSample);
+        eq(
+          editableText,
+          "00:00:00 Intro\\n00:04:50 Opening Credits\\n00:12:30.500 Act I",
+          "editable text omits .000 on whole seconds and keeps non-zero ms"
+        );
         const oggText = Ch.exportChaptersAsOggText(sampleExport);
         const xmlTextEng = Ch.exportChaptersAsXml(sampleExport, "eng");
         const xmlTextFallback = Ch.exportChaptersAsXml(sampleExport, "invalid-code");
@@ -314,12 +330,12 @@ class TestChaptersPureEngine:
           throw new Error("Expected und fallback in XML");
         }}
 
-        console.log(JSON.stringify({{ oggText, xmlTextEng }}));
+        console.log(JSON.stringify({{ oggText, xmlTextEng, editableText }}));
         """
         out = _run_node_script(script)
         exported = json.loads(out.strip())
 
-        # Cross-verify JS-exported OGG and XML directly with Python backend parser!
+        # Cross-verify JS-exported OGG, editable plain text, and XML directly with Python backend parser!
         expected = [
             ChapterEntry(start_ms=0, title="Tom & Jerry's <Intro>"),
             ChapterEntry(start_ms=90_500, title='Scene "Two"'),
@@ -328,6 +344,14 @@ class TestChaptersPureEngine:
         assert fmt_ogg == "ogg_text"
         assert parsed_ogg == expected
         assert warnings_ogg == []
+        fmt_plain, parsed_plain, warnings_plain = parse_chapters_text(exported["editableText"])
+        assert fmt_plain == "plain_text"
+        assert parsed_plain == [
+            ChapterEntry(start_ms=0, title="Intro"),
+            ChapterEntry(start_ms=290_000, title="Opening Credits"),
+            ChapterEntry(start_ms=750_500, title="Act I"),
+        ]
+        assert warnings_plain == []
 
         fmt_xml, parsed_xml, warnings_xml = parse_chapters_text(exported["xmlTextEng"])
         assert fmt_xml == "matroska_xml"
@@ -1248,23 +1272,110 @@ class TestChaptersControllerLifecycle:
           app.exportChaptersFile("txt"); // triggers _triggerBlobDownload false branch
           global.document = savedDoc;
 
-          // Paste drawer: empty text, oversized, read error, ok, empty parse, parse error, append
+          // Text / Import drawer: prefill from existing chapters, edit/copy/clear+focus/reset, file upload replacing text, empty guards, append
+          let textareaFocused = 0;
+          const clipboardWrites = [];
+          const toasts = [];
+          app.$refs = {{ chapterPasteTextarea: {{ focus: () => {{ textareaFocused += 1; }} }} }};
+          app.$nextTick = (fn) => fn();
+          app.showToast = (msg, kind) => toasts.push({{ msg, kind }});
+          Object.defineProperty(global, "navigator", {{
+            value: {{ clipboard: {{ writeText: async (v) => clipboardWrites.push(v) }} }},
+            configurable: true,
+            writable: true,
+          }});
+
           app.toggleChapterDrawer("paste");
+          if (app.chaptersModal.pasteSource !== "current") {{
+            throw new Error("Expected prefilled pasteSource='current', got " + app.chaptersModal.pasteSource);
+          }}
+          if (!app.chapterPasteHasText() || app.chapterPasteCanReset() || app.chapterPasteShowsAppendAndReplace()) {{
+            throw new Error("Unexpected initial prefilled drawer predicate state");
+          }}
+          if (app.chaptersModal.pasteText.includes(".000")) {{
+            throw new Error("Whole-second prefill should omit .000: " + app.chaptersModal.pasteText);
+          }}
+          // Copy succeeds
+          await app.copyChapterPasteText();
+          if (clipboardWrites.length !== 1) throw new Error("Expected clipboard write");
+          // Editing text enables Reset while staying in current mode
+          app.chaptersModal.pasteText = app.chaptersModal.pasteText + "\\n00:05:00 Bonus";
+          app.onChapterPasteInput();
+          if (!app.chapterPasteCanReset() || app.chapterPasteShowsAppendAndReplace()) {{
+            throw new Error("Editing prefilled text should enable Reset and keep Append hidden");
+          }}
+          // Manually clearing text via input switches source current -> custom (enables Append & Replace)
+          app.chaptersModal.pasteText = "   ";
+          app.onChapterPasteInput();
+          if (app.chaptersModal.pasteSource !== "custom" || !app.chapterPasteShowsAppendAndReplace()) {{
+            throw new Error("Clearing text via input should switch to custom source");
+          }}
+          // Reset restores prefilled current chapters
+          app.resetChapterPasteToCurrent();
+          if (app.chaptersModal.pasteSource !== "current" || app.chapterPasteCanReset()) {{
+            throw new Error("Reset should restore current chapters snapshot");
+          }}
+          // Clear button wipes text, sets custom source, and auto-focuses textarea (via $nextTick and direct fallback)
+          app.clearChapterPasteText();
+          if (app.chapterPasteHasText() || app.chaptersModal.pasteSource !== "custom" || textareaFocused !== 1) {{
+            throw new Error("Clear should wipe text, switch to custom, and focus textarea");
+          }}
+          delete app.$nextTick;
+          app.clearChapterPasteText();
+          if (textareaFocused !== 2) throw new Error("Expected direct focus fallback without $nextTick");
+          // Empty copy no-op + unavailable clipboard fallback
+          await app.copyChapterPasteText();
+          app.chaptersModal.pasteText = "00:00 Intro";
+          Object.defineProperty(global, "navigator", {{
+            value: {{ clipboard: {{ writeText: async () => {{ throw new Error("denied"); }} }} }},
+            configurable: true,
+            writable: true,
+          }});
+          await app.copyChapterPasteText();
+          Object.defineProperty(global, "navigator", {{
+            value: {{}},
+            configurable: true,
+            writable: true,
+          }});
+          await app.copyChapterPasteText();
+
+          // Empty text guard on parse
           app.chaptersModal.pasteText = "   ";
           await app.parseAndApplyPastedChapters("replace");
-          await app.onChapterFileSelected({{ target: {{ files: [{{ size: 999999, name: "big.txt" }}] }} }});
-          await app.onChapterFileSelected({{
-            target: {{ files: [{{ size: 10, name: "bad.txt", text: async () => {{ throw new Error("read"); }} }}] }},
-          }});
-          await app.onChapterFileSelected({{
-            target: {{ files: [{{ size: 10, name: "ok.txt", text: async () => "00:10 P" }}] }},
-          }});
+          // Oversized file, read error, and valid file upload (must replace text, set source='file', reset input.value)
+          const bigInput = {{ value: "C:\\\\fakepath\\\\big.txt", files: [{{ size: 999999, name: "big.txt" }}] }};
+          await app.onChapterFileSelected({{ target: bigInput }});
+          if (bigInput.value !== "") throw new Error("Expected file input value reset after oversized error");
+          const badInput = {{
+            value: "C:\\\\fakepath\\\\bad.txt",
+            files: [{{ size: 10, name: "bad.txt", text: async () => {{ throw new Error("read"); }} }}],
+          }};
+          await app.onChapterFileSelected({{ target: badInput }});
+          if (badInput.value !== "") throw new Error("Expected file input value reset after read error");
+          const okInput = {{
+            value: "C:\\\\fakepath\\\\ok.txt",
+            files: [{{ size: 10, name: "ok.txt", text: async () => "00:10 P" }}],
+          }};
+          await app.onChapterFileSelected({{ target: okInput }});
+          if (okInput.value !== "" || app.chaptersModal.pasteSource !== "file" || app.chaptersModal.pasteText !== "00:10 P" || !app.chapterPasteShowsAppendAndReplace()) {{
+            throw new Error("Valid file upload should replace textarea, set source='file', and enable Append/Replace");
+          }}
           parseBehavior = "empty";
           await app.parseAndApplyPastedChapters("replace");
           parseBehavior = "error";
           await app.parseAndApplyPastedChapters("replace");
           parseBehavior = "ok";
           await app.parseAndApplyPastedChapters("append");
+
+          // Opening Text / Import with 0 chapters leaves textarea empty in custom mode (no Append/Replace)
+          app.clearAllChapters();
+          app.toggleChapterDrawer("paste");
+          if (app.chaptersModal.pasteText !== "" || app.chaptersModal.pasteSource !== "custom" || app.chapterPasteCanReset() || app.chapterPasteShowsAppendAndReplace()) {{
+            throw new Error("0-chapter Text / Import drawer should open empty with no Append/Replace or Reset");
+          }}
+          app.resetChapterPasteToCurrent(); // no-op when chapters.length === 0
+          app.toggleChapterDrawer("main");
+          app.undoChapterEdit(); // restore chapters before commit test
 
           // Commit non-empty edited chapters and re-open (exercises cached replace branch!)
           app.commitChaptersModal();
@@ -1287,6 +1398,11 @@ class TestChaptersControllerLifecycle:
           appNoVid._resetChapterToolbarModes(); // !modal branch
           appNoVid.toggleChapterQuickSkip(); // !modal branch
           appNoVid.toggleChapterShiftBar(); // !modal branch
+          appNoVid._syncChapterPasteDrawerFromCurrent(); // !modal branch
+          appNoVid.onChapterPasteInput(); // !modal branch
+          appNoVid.clearChapterPasteText(); // !modal branch
+          appNoVid.resetChapterPasteToCurrent(); // !modal branch
+          await appNoVid.copyChapterPasteText(); // !modal branch
           getBehavior = "conflict";
           await appNoVid.openChaptersModal();
           appNoVid.toggleChapterQuickSkip(); // !modal.hasVideo branch

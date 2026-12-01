@@ -190,10 +190,10 @@ class TestIndexHtmlStructure:
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
         assert "/static/css/app.css?v=0.1.0-p19.1" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.17" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.18" in html
         assert "/static/js/api.js?v=0.1.0-p19.14" in html
-        assert "/static/js/chapters.js?v=0.1.0-p19.1" in html
-        assert "/static/js/chapters_controller.js?v=0.1.0-p19.8" in html
+        assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
+        assert "/static/js/chapters_controller.js?v=0.1.0-p19.9" in html
         assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
@@ -641,3 +641,19 @@ class TestIndexHtmlStructure:
         assert ':src="attachmentPreviewUrl(att, infoModal.data)"' in html
         assert '@error="previewFailed = true"' in html
         assert "attachmentPreviewUrl(att, targetFile = null)" in app_js
+
+    def test_chapter_text_import_drawer_landmarks_and_empty_disable_guards(self) -> None:
+        """Chapter Text / Import drawer uses source-aware CTAs, textarea ref, and empty-text disable guards."""
+        html = _read_index_html()
+
+        assert "<span>Text / Import</span>" in html
+        assert "<span>Paste / Upload</span>" not in html
+        assert 'x-ref="chapterPasteTextarea"' in html
+        assert '@input="onChapterPasteInput()"' in html
+        assert '@click="copyChapterPasteText()"' in html
+        assert '@click="clearChapterPasteText()"' in html
+        assert '@click="resetChapterPasteToCurrent()"' in html
+        assert 'x-show="chapterPasteShowsAppendAndReplace()"' in html
+        assert ':disabled="chaptersModal.pasteBusy || !chapterPasteHasText()"' in html
+        assert "Apply Changes" in html
+        assert "Import Chapters" in html

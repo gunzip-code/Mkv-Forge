@@ -44,15 +44,15 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.17"></script>
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.18"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/api.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
-  <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
+  <script defer src="/static/js/chapters.js?v=0.1.0-p19.2"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
-  <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
+  <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.9"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/charts.js?v=0.1.0-p17.7"></script>
@@ -7908,7 +7908,7 @@
                 <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2Zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1Zm7 18H5V4h2v3h10V4h2v16Z" />
                 </svg>
-                <span>Paste / Upload</span>
+                <span>Text / Import</span>
               </button>
               <button type="button" x-show="chaptersModal.hasVideo"
                 @click="toggleChapterDrawer('scan_scenes')"
@@ -7997,25 +7997,45 @@
               class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
               x-text="chaptersModal.error"></div>
 
-            <!-- DRAWER: Paste / Upload -->
+            <!-- DRAWER: Text / Import -->
             <div x-show="!chaptersModal.loading && chaptersModal.drawer === 'paste'"
               class="space-y-3 rounded-ui-lg border border-subtle bg-inset p-3.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 class="text-xs font-semibold text-ink-primary">Paste or Upload Chapters</h3>
+                <div class="min-w-0">
+                  <h3 class="text-xs font-semibold text-ink-primary">Text / Import Chapters</h3>
                   <p class="text-[11px] text-ink-muted">Auto-detects Matroska XML, OGG Simple Text, YouTube timestamps, or CSV.</p>
                 </div>
-                <label class="ui-btn ui-btn-secondary min-h-[36px] cursor-pointer px-3 py-1.5 text-xs">
+                <label class="ui-btn ui-btn-secondary min-h-[36px] shrink-0 cursor-pointer px-3 py-1.5 text-xs">
                   Choose File
                   <input type="file" :accept="C.CHAPTERS.IMPORT_ACCEPT" @change="onChapterFileSelected($event)"
                     class="sr-only" />
                 </label>
               </div>
-              <p x-show="chaptersModal.pasteFilename" class="font-mono text-[11px] text-accent"
-                x-text="`Loaded file: ${chaptersModal.pasteFilename}`"></p>
-              <textarea x-model="chaptersModal.pasteText" rows="6"
+              <div x-show="chaptersModal.chapters.length > 0 || chaptersModal.pasteFilename || chapterPasteHasText()"
+                class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="min-w-0 flex items-center gap-1.5">
+                  <span x-show="chaptersModal.pasteSource === C.CHAPTERS.TEXT_SOURCE.FILE && chaptersModal.pasteFilename"
+                    class="truncate font-mono text-accent"
+                    x-text="`Loaded file: ${chaptersModal.pasteFilename}`"></span>
+                  <span x-show="chaptersModal.pasteSource === C.CHAPTERS.TEXT_SOURCE.CURRENT && chaptersModal.chapters.length > 0"
+                    class="ui-tag font-mono"
+                    x-text="`Editing current (${chaptersModal.chapters.length})`"></span>
+                  <span x-show="chaptersModal.pasteSource === C.CHAPTERS.TEXT_SOURCE.CUSTOM && chaptersModal.chapters.length > 0"
+                    class="font-mono text-ink-muted">Pasted / custom text</span>
+                </div>
+                <div class="flex shrink-0 items-center gap-3">
+                  <button type="button" x-show="chapterPasteHasText()" @click="copyChapterPasteText()"
+                    class="font-medium text-ink-secondary transition hover:text-ink-primary">Copy</button>
+                  <button type="button" x-show="chapterPasteHasText()" @click="clearChapterPasteText()"
+                    class="font-medium text-ink-secondary transition hover:text-ink-primary">Clear</button>
+                  <button type="button" x-show="chapterPasteCanReset()" @click="resetChapterPasteToCurrent()"
+                    class="font-medium text-accent transition hover:underline">Reset</button>
+                </div>
+              </div>
+              <textarea x-ref="chapterPasteTextarea" x-model="chaptersModal.pasteText"
+                @input="onChapterPasteInput()" rows="6"
                 placeholder="00:00 Intro&#10;01:45 Opening Credits&#10;12:30 Act I"
-                aria-label="Paste chapter text"
+                aria-label="Paste or edit chapter text"
                 class="ui-input w-full font-mono text-xs"></textarea>
               <div x-show="chaptersModal.pasteError"
                 class="rounded-ui-sm border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-2.5 py-1.5 text-xs text-[var(--color-status-err)]"
@@ -8023,13 +8043,21 @@
               <div class="flex flex-wrap items-center justify-end gap-2">
                 <button type="button" @click="toggleChapterDrawer('main')"
                   class="ui-btn ui-btn-secondary min-h-[40px] px-3 text-xs">Cancel</button>
-                <button type="button" @click="parseAndApplyPastedChapters('append')"
-                  :disabled="chaptersModal.pasteBusy"
+                <button type="button" x-show="chapterPasteShowsAppendAndReplace()"
+                  @click="parseAndApplyPastedChapters('append')"
+                  :disabled="chaptersModal.pasteBusy || !chapterPasteHasText()"
                   class="ui-btn ui-btn-secondary min-h-[40px] px-3 text-xs">Parse &amp; Append</button>
-                <button type="button" @click="parseAndApplyPastedChapters('replace')"
-                  :disabled="chaptersModal.pasteBusy"
+                <button type="button" x-show="chapterPasteShowsAppendAndReplace()"
+                  @click="parseAndApplyPastedChapters('replace')"
+                  :disabled="chaptersModal.pasteBusy || !chapterPasteHasText()"
                   class="ui-btn ui-btn-primary min-h-[40px] px-3 text-xs">
                   <span x-text="chaptersModal.pasteBusy ? 'Parsing…' : 'Parse &amp; Replace'"></span>
+                </button>
+                <button type="button" x-show="!chapterPasteShowsAppendAndReplace()"
+                  @click="parseAndApplyPastedChapters('replace')"
+                  :disabled="chaptersModal.pasteBusy || !chapterPasteHasText()"
+                  class="ui-btn ui-btn-primary min-h-[40px] px-3 text-xs">
+                  <span x-text="chaptersModal.pasteBusy ? 'Parsing…' : (chaptersModal.chapters.length > 0 ? 'Apply Changes' : 'Import Chapters')"></span>
                 </button>
               </div>
             </div>
@@ -8211,7 +8239,7 @@
               <div x-show="chaptersModal.chapters.length === 0"
                 class="rounded-ui-lg border border-dashed border-default bg-inset/60 px-4 py-6 text-center space-y-1.5">
                 <p class="text-sm font-medium text-ink-primary">No chapters yet</p>
-                <p class="text-xs text-ink-muted">Tap the movie timeline above to preview a frame, use Quick Skip, Paste / Upload, or Scan Scenes.</p>
+                <p class="text-xs text-ink-muted">Tap the movie timeline above to preview a frame, use Quick Skip, Text / Import, or Scan Scenes.</p>
               </div>
 
               <!-- Vertical Left Timeline Rail (Desktop & Mobile) -->

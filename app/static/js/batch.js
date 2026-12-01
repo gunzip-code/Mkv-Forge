@@ -128,7 +128,7 @@
         strip_track_tags: removeMetadata,
         strip_attachments: removeMetadata,
         strip_chapters: false,
-        smart_fill_track_names: true,
+        smart_fill_track_names: false,
         rebuild_container: false,
       },
       audio: {

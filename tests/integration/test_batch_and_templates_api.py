@@ -564,6 +564,7 @@ class TestBatchAndTemplatesApi:
           const defaultRule = ctx.MKVForgeBatch.createDefaultBatchRule();
           const defaultSmartFill = defaultRule.container.smart_fill_track_names;
           const defaultStripAttachments = defaultRule.container.strip_attachments;
+          const clonedSmartFillTrue = ctx.MKVForgeBatch.cloneBatchRule({{ container: {{ smart_fill_track_names: true }} }}).container.smart_fill_track_names;
           const clonedSmartFillFalse = ctx.MKVForgeBatch.cloneBatchRule({{ container: {{ smart_fill_track_names: false }} }}).container.smart_fill_track_names;
           const clonedStripAttFalse = ctx.MKVForgeBatch.cloneBatchRule({{ container: {{ strip_attachments: false }} }}).container.strip_attachments;
           const clonedStripAttOmitted = ctx.MKVForgeBatch.cloneBatchRule({{ container: {{}} }}).container.strip_attachments;
@@ -630,6 +631,7 @@ class TestBatchAndTemplatesApi:
             outTabSummary,
             defaultSmartFill,
             defaultStripAttachments,
+            clonedSmartFillTrue,
             clonedSmartFillFalse,
             clonedStripAttFalse,
             clonedStripAttOmitted,
@@ -676,13 +678,14 @@ class TestBatchAndTemplatesApi:
         assert out["opusAllows640k"] is False
         assert out["outOv"] == {"1": {"output_filename": "Custom_01.mkv"}}
         assert out["outTabSummary"] == "Save As · Rename"
-        assert out["defaultSmartFill"] is True
+        assert out["defaultSmartFill"] is False
         assert out["defaultStripAttachments"] is True
+        assert out["clonedSmartFillTrue"] is True
         assert out["clonedSmartFillFalse"] is False
         assert out["clonedStripAttFalse"] is False
         assert out["clonedStripAttOmitted"] is True
-        assert out["metaSummaryDefault"] == "4 active"
-        assert out["metaSummaryNoAtt"] == "3 active"
+        assert out["metaSummaryDefault"] == "3 active"
+        assert out["metaSummaryNoAtt"] == "2 active"
         assert out["metaSummaryNone"] == "Default"
         assert out["tabAfterValid"] == "metadata"
         assert out["tabAfterInvalid"] == "metadata"

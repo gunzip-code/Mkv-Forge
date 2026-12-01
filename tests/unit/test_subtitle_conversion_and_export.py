@@ -1129,8 +1129,8 @@ class TestSubtitleFrontendJsAndHtml:
         assert out["payloadExtAssConvert"] is True
         assert out["payloadExtSrtConvert"] is False
         assert out["defConvertSubs"] is False
-        assert out["metaBefore"] == "4 active"
-        assert out["metaAfter"] == "5 active"
+        assert out["metaBefore"] == "3 active"
+        assert out["metaAfter"] == "4 active"
         assert out["importModalDefaultConvert"] is False  # Opt-in unchecked default!
         assert out["canConvertAss"] is True
         assert out["canConvertSrt"] is False

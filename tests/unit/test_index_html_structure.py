@@ -200,7 +200,7 @@ class TestIndexHtmlStructure:
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
         assert "/static/js/app.js?v=0.1.0-p19.20" in html
-        assert "/static/js/batch.js?v=0.1.0-p19.14" in html
+        assert "/static/js/batch.js?v=0.1.0-p19.15" in html
         assert html.index(
             "/static/js/job_lanes.js") < html.index("/static/js/app.js")
         assert html.index(

@@ -7,6 +7,7 @@ import errno
 import logging
 import os
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,7 +34,10 @@ from app.services.ffmpeg_runner import (
 from app.services.folder_sync import FolderReconcileCache
 from app.services.mkv_builder import build_mkvmerge_command
 from app.services.mkvpropedit_runner import (
+    build_mkvpropedit_command,
     can_use_instant_header_edit,
+    has_mkvpropedit_operations,
+    is_instant_save_as_move,
     run_mkvpropedit_edit,
 )
 from app.services.preflight import TargetFileCollisionError, run_preflight_checks
@@ -371,6 +375,71 @@ def _prepare_save_as_temp_path_sync(
     return build_temp_remux_path(save_as_target)
 
 
+def _validate_instant_save_as_target_sync(
+    output_path: str,
+    storage_root: Path,
+    source_path: Path,
+) -> Path:
+    """Pre-validate Save As destination before mutating `source_path` with `mkvpropedit`."""
+    try:
+        return ensure_save_as_target_available(
+            output_path,
+            storage_root,
+            source_path=source_path,
+        )
+    except FileExistsError as exc:
+        raise TargetFileCollisionError(str(exc)) from exc
+
+
+def _move_instant_save_as_target_sync(
+    source_path: Path,
+    output_path: str,
+    storage_root: Path,
+) -> tuple[Path, str, str]:
+    """Move an instant-edited MKV to its Save As destination without overwriting existing files.
+
+    Uses O(1) atomic hardlink+unlink / rename on the same filesystem, and falls back to
+    copy-to-temp + atomic commit + verified source unlink if source and destination span
+    different mounts (`EXDEV`).
+    """
+    try:
+        final_path = ensure_save_as_target_available(
+            output_path,
+            storage_root,
+            source_path=source_path,
+        )
+    except FileExistsError as exc:
+        raise TargetFileCollisionError(str(exc)) from exc
+
+    source_rel = to_relative_storage_path(source_path, storage_root)
+    final_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        _move_without_overwrite(source_path, final_path)
+    except FileExistsError as exc:
+        raise TargetFileCollisionError(str(exc)) from exc
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        tmp_copy = build_temp_remux_path(final_path)
+        try:
+            shutil.copy2(source_path, tmp_copy)
+            try:
+                _move_without_overwrite(tmp_copy, final_path)
+            except FileExistsError as collision:
+                raise TargetFileCollisionError(str(collision)) from collision
+            if not final_path.is_file():
+                raise MkvMergeError(
+                    f"Expected Save As output missing after cross-mount move: {final_path}"
+                )
+            source_path.unlink(missing_ok=True)
+        finally:
+            _safe_unlink(tmp_copy)
+
+    final_rel = to_relative_storage_path(final_path, storage_root)
+    return final_path, final_rel, source_rel
+
+
 async def finalize_remux_output(
     source_path: Path,
     output_tmp_path: Path,
@@ -499,26 +568,90 @@ async def execute_two_stage_pipeline(
             source_tracks=source_tracks,
             source_attachments=source_attachments,
         )
+        instant_move = is_instant_save_as_move(config)
         if instant_ok:
-            if on_stage is not None:
-                on_stage("header_edit", "Instant Header Edit (mkvpropedit)")
+            if instant_move:
+                assert config.output_path is not None
+                await asyncio.to_thread(
+                    _validate_instant_save_as_target_sync,
+                    config.output_path,
+                    storage_root,
+                    source_path,
+                )
             temp_chapters_path = await _maybe_materialize_chapters_xml(
                 config,
                 language=chapter_language,
             )
-            propedit_res = await run_mkvpropedit_edit(
+            planned_argv = build_mkvpropedit_command(
                 source_path,
                 config,
                 source_tracks=source_tracks,
                 source_attachments=source_attachments,
                 resolved_add_attachments=resolved_add_attachments,
                 chapters_xml_path=temp_chapters_path,
-                nice_increment=policy.nice_increment,
-                use_ionice_idle=policy.use_ionice_idle,
-                on_log=on_log,
-                on_process_started=on_process_started,
-                check_cancelled=check_cancelled,
             )
+            run_propedit = (not instant_move) or has_mkvpropedit_operations(planned_argv)
+            propedit_exit_code = AppConstants.MKVMERGE_EXIT_OK
+            propedit_warnings: list[str] = []
+            if run_propedit:
+                if on_stage is not None:
+                    on_stage("header_edit", "Instant Header Edit (mkvpropedit)")
+                propedit_res = await run_mkvpropedit_edit(
+                    source_path,
+                    config,
+                    source_tracks=source_tracks,
+                    source_attachments=source_attachments,
+                    resolved_add_attachments=resolved_add_attachments,
+                    chapters_xml_path=temp_chapters_path,
+                    nice_increment=policy.nice_increment,
+                    use_ionice_idle=policy.use_ionice_idle,
+                    on_log=on_log,
+                    on_process_started=on_process_started,
+                    check_cancelled=check_cancelled,
+                )
+                propedit_exit_code = propedit_res.exit_code
+                propedit_warnings = propedit_res.warnings
+
+            if instant_move:
+                if check_cancelled is not None:
+                    check_cancelled()
+                if on_stage is not None:
+                    on_stage("header_edit", "Moving to Save As destination")
+                assert config.output_path is not None
+                source_rel_before = to_relative_storage_path(source_path, storage_root)
+                await _maybe_invalidate_thumbnail_cache(source_rel_before)
+                final_path, final_rel, source_rel = await asyncio.to_thread(
+                    _move_instant_save_as_target_sync,
+                    source_path,
+                    config.output_path,
+                    storage_root,
+                )
+                if media_repo is not None:
+                    await asyncio.to_thread(
+                        media_repo.delete_by_filepaths,
+                        [source_rel],
+                    )
+                if on_progress is not None:
+                    on_progress(100, None)
+                if scanner is not None:
+                    await scanner.probe_single_file(final_rel)
+                await _maybe_invalidate_thumbnail_cache(final_rel)
+                if folder_cache is not None:
+                    folder_cache.invalidate_folder(
+                        extract_folder(source_rel), include_parent=True
+                    )
+                    folder_cache.invalidate_folder(
+                        extract_folder(final_rel), include_parent=True
+                    )
+                finalized = True
+                return PipelineExecutionResult(
+                    output_path=final_path,
+                    output_rel_filepath=final_rel,
+                    mkvmerge_exit_code=propedit_exit_code,
+                    warnings=propedit_warnings,
+                    replaced_mp4_deleted=True,
+                )
+
             if on_progress is not None:
                 on_progress(100, None)
             rel_path = to_relative_storage_path(source_path, storage_root)
@@ -531,14 +664,17 @@ async def execute_two_stage_pipeline(
             return PipelineExecutionResult(
                 output_path=source_path,
                 output_rel_filepath=rel_path,
-                mkvmerge_exit_code=propedit_res.exit_code,
-                warnings=propedit_res.warnings,
+                mkvmerge_exit_code=propedit_exit_code,
+                warnings=propedit_warnings,
                 replaced_mp4_deleted=False,
             )
 
         if (
             source_path.suffix.lower() == AppConstants.EXT_MKV
-            and config.output_mode == AppConstants.OUTPUT_MODE_REPLACE
+            and (
+                config.output_mode == AppConstants.OUTPUT_MODE_REPLACE
+                or instant_move
+            )
             and on_log is not None
             and instant_reason
         ):

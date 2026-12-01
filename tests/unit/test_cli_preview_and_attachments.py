@@ -673,7 +673,7 @@ class TestRawCliCommandPreviewEndpointAndService:
         assert "exports/CustomName.mkv" in d_save_as["stages"][1]["command"]
         assert "rm -f" not in d_save_as["stages"][1]["command"]
 
-        # 4. Save As with delete_original=True shows atomic rename + rm source
+        # 4. Save As with delete_original=True + header edits uses Instant Edit (mkvpropedit + mv -n)
         r_save_as_del = await api_client.post(
             "/api/jobs/preview-command",
             json={
@@ -692,10 +692,62 @@ class TestRawCliCommandPreviewEndpointAndService:
         )
         assert r_save_as_del.status_code == 200
         d_save_as_del = r_save_as_del.json()
+        assert d_save_as_del["mode"] == "instant_edit"
+        assert d_save_as_del["instant_edit_eligible"] is True
+        assert [s["tool"] for s in d_save_as_del["stages"]] == ["mkvpropedit", "mv"]
+        assert "'title=Renamed Movie'" in d_save_as_del["stages"][0]["command"]
         assert "mv -n" in d_save_as_del["stages"][1]["command"]
-        assert "exports/CustomName.mkv" in d_save_as_del["stages"][1]["command"]
-        assert "rm -f" in d_save_as_del["stages"][1]["command"]
         assert "movies/CliMovie.mkv" in d_save_as_del["stages"][1]["command"]
+        assert "exports/CustomName.mkv" in d_save_as_del["stages"][1]["command"]
+
+        # 4b. Save As with delete_original=True + ZERO header edits skips mkvpropedit and shows pure atomic mv
+        r_save_as_pure_move = await api_client.post(
+            "/api/jobs/preview-command",
+            json={
+                "file_id": file_id,
+                "config": {
+                    "container": {},
+                    "tracks": [
+                        {"id": 0, "type": "video", "enabled": True, "language": "und", "default_track": True},
+                        {"id": 1, "type": "audio", "enabled": True, "language": "eng", "default_track": True},
+                    ],
+                    "output_mode": "save_as",
+                    "output_path": "exports/MovedOnly.mkv",
+                    "delete_original": True,
+                },
+            },
+        )
+        assert r_save_as_pure_move.status_code == 200
+        d_pure_move = r_save_as_pure_move.json()
+        assert d_pure_move["mode"] == "instant_edit"
+        assert [s["tool"] for s in d_pure_move["stages"]] == ["mv"]
+        assert "exports/MovedOnly.mkv" in d_pure_move["stages"][0]["command"]
+
+        # 4c. Save As with delete_original=True + Rebuild Container forces full remux + mv && rm -f
+        r_save_as_remux_del = await api_client.post(
+            "/api/jobs/preview-command",
+            json={
+                "file_id": file_id,
+                "config": {
+                    "container": {"title": "Renamed Movie"},
+                    "tracks": [
+                        {"id": 0, "type": "video", "enabled": True, "language": "und", "default_track": True},
+                        {"id": 1, "type": "audio", "enabled": True, "language": "eng", "default_track": True},
+                    ],
+                    "output_mode": "save_as",
+                    "output_path": "exports/CustomName.mkv",
+                    "delete_original": True,
+                    "prefer_instant_edit": False,
+                },
+            },
+        )
+        assert r_save_as_remux_del.status_code == 200
+        d_remux_del = r_save_as_remux_del.json()
+        assert d_remux_del["mode"] == "remux"
+        assert [s["tool"] for s in d_remux_del["stages"]] == ["mkvmerge", "mv"]
+        assert "mv -n" in d_remux_del["stages"][1]["command"]
+        assert "rm -f" in d_remux_del["stages"][1]["command"]
+        assert "movies/CliMovie.mkv" in d_remux_del["stages"][1]["command"]
 
         # 5. Save As invalid traversal path fails cleanly with 400
         r_save_bad = await api_client.post(
@@ -904,7 +956,21 @@ class TestFrontendAttachmentsAndCliPreview:
           }}
 
           // Changing outputMode to save_as with custom filename changes fingerprint too
+          app.editor.audioFix.enabled = false;
           app.editor.outputMode = "save_as";
+          app.editor.saveAs.filename = "Renamed.mkv";
+          app.editor.saveAs.deleteOriginal = false;
+          if (Ed.isInstantHeaderEditEligible(app.editor, file)) {{
+            throw new Error("Save As with deleteOriginal=false must NOT be instant-edit eligible");
+          }}
+          app.editor.saveAs.deleteOriginal = true;
+          if (!Ed.isInstantHeaderEditEligible(app.editor, file)) {{
+            throw new Error("Save As with deleteOriginal=true and valid destination MUST be instant-edit eligible");
+          }}
+          app.editor.saveAs.filename = file.filename; // same path as source -> invalid
+          if (Ed.isInstantHeaderEditEligible(app.editor, file)) {{
+            throw new Error("Save As with invalid/same destination must NOT be instant-edit eligible");
+          }}
           app.editor.saveAs.filename = "Renamed.mkv";
           const fpAfterSaveAs = app.cliPreviewFingerprint;
           if (fpAfterSaveAs === fpAfterAudio) {{
@@ -955,3 +1021,218 @@ class TestFrontendAttachmentsAndCliPreview:
         assert ':src="attachmentPreviewUrl(att)"' in html
         assert "Api." not in html
         assert "Name as Jellyfin/Plex cover" in html
+
+
+class TestInstantEditSaveAsMovePipeline:
+    """Verify Instant Edit execution for Save As + Delete original (edit+move, pure move, collision guard, EXDEV)."""
+
+    async def test_instant_edit_save_as_move_edits_moves_and_updates_db_and_caches(
+        self,
+        test_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.folder_sync import FolderReconcileCache
+
+        db = DatabaseManager(test_settings.db_path)
+        db.initialize()
+        media_repo = MediaFileRepository(db)
+        file_id = _seed_media_file(
+            media_repo, test_settings.storage_dir, rel_filepath="downloads/Incoming.mkv"
+        )
+        src_path = test_settings.storage_dir / "downloads" / "Incoming.mkv"
+        row = media_repo.get_by_id(file_id)
+        assert row is not None
+
+        # Pre-seed thumbnail cache for old file_id so we verify eviction on attachment change
+        cached_thumb = get_thumbnail_cache_path(test_settings.data_dir, file_id, float(row["mtime"]))
+        cached_thumb.write_bytes(JPEG_SAMPLE)
+        assert cached_thumb.is_file()
+
+        propedit_calls: list[Path] = []
+
+        async def _fake_propedit(path: Path, *args, **kwargs):
+            propedit_calls.append(path)
+            return MkvPropEditResult(target_path=path, exit_code=0, warnings=[], log_lines=[])
+
+        probed_paths: list[str] = []
+
+        class _FakeScanner:
+            async def probe_single_file(self, rel: str):
+                probed_paths.append(rel)
+
+        invalidated_folders: list[str] = []
+
+        class _FakeFolderCache(FolderReconcileCache):
+            def invalidate_folder(self, folder: str, *, include_parent: bool = False) -> None:
+                invalidated_folders.append(folder)
+
+        monkeypatch.setattr("app.services.mkvpropedit_runner.is_mkvpropedit_available", lambda: True)
+        monkeypatch.setattr("app.services.mkv_runner.run_mkvpropedit_edit", _fake_propedit)
+
+        cfg = JobConfig(
+            container=ContainerMetadataConfig(title="", strip_global_tags=True, strip_attachments=True),
+            tracks=[
+                TrackEditConfig(id=0, type="video", enabled=True, language="und", default_track=True),
+                TrackEditConfig(id=1, type="audio", enabled=True, language="eng", default_track=True),
+            ],
+            output_mode="save_as",
+            output_path="movies/Cleaned.mkv",
+            delete_original=True,
+        )
+        result = await execute_two_stage_pipeline(
+            src_path,
+            cfg,
+            storage_root=test_settings.storage_dir,
+            data_dir=test_settings.data_dir,
+            media_repo=media_repo,
+            scanner=_FakeScanner(),  # type: ignore[arg-type]
+            folder_cache=_FakeFolderCache(),
+            source_tracks=_sample_tracks(),
+            source_attachments=_sample_attachments(),
+        )
+
+        dest_path = test_settings.storage_dir / "movies" / "Cleaned.mkv"
+        assert propedit_calls == [src_path]
+        assert not src_path.exists()
+        assert dest_path.is_file()
+        assert result.output_path == dest_path
+        assert result.output_rel_filepath == "movies/Cleaned.mkv"
+        assert result.replaced_mp4_deleted is True
+        assert media_repo.get_by_filepath("downloads/Incoming.mkv") is None
+        assert probed_paths == ["movies/Cleaned.mkv"]
+        assert not cached_thumb.exists()
+        assert "/downloads" in invalidated_folders
+        assert "/movies" in invalidated_folders
+
+    async def test_instant_save_as_pure_move_skips_mkvpropedit(
+        self,
+        test_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        src_path = test_settings.storage_dir / "downloads" / "OnlyMove.mkv"
+        src_path.parent.mkdir(parents=True, exist_ok=True)
+        src_path.write_bytes(b"pure-move-bytes")
+
+        propedit_called = False
+
+        async def _unexpected_propedit(*args, **kwargs):
+            nonlocal propedit_called
+            propedit_called = True
+            return MkvPropEditResult(exit_code=0, warnings=[], log_lines=[])
+
+        monkeypatch.setattr("app.services.mkvpropedit_runner.is_mkvpropedit_available", lambda: True)
+        monkeypatch.setattr("app.services.mkv_runner.run_mkvpropedit_edit", _unexpected_propedit)
+
+        cfg = JobConfig(
+            container=ContainerMetadataConfig(),
+            tracks=[
+                TrackEditConfig(id=0, type="video", enabled=True, language="und", default_track=True),
+                TrackEditConfig(id=1, type="audio", enabled=True, language="eng", default_track=True),
+            ],
+            output_mode="save_as",
+            output_path="movies/OnlyMove.mkv",
+            delete_original=True,
+        )
+        result = await execute_two_stage_pipeline(
+            src_path,
+            cfg,
+            storage_root=test_settings.storage_dir,
+            source_tracks=_sample_tracks(),
+        )
+        assert propedit_called is False
+        assert not src_path.exists()
+        assert (test_settings.storage_dir / "movies" / "OnlyMove.mkv").read_bytes() == b"pure-move-bytes"
+        assert result.output_rel_filepath == "movies/OnlyMove.mkv"
+
+    async def test_instant_save_as_collision_aborts_before_mutating_source(
+        self,
+        test_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.preflight import TargetFileCollisionError
+
+        src_path = test_settings.storage_dir / "downloads" / "Safe.mkv"
+        src_path.parent.mkdir(parents=True, exist_ok=True)
+        src_path.write_bytes(b"untouched-source")
+        existing = test_settings.storage_dir / "movies" / "Existing.mkv"
+        existing.parent.mkdir(parents=True, exist_ok=True)
+        existing.write_bytes(b"do-not-overwrite")
+
+        propedit_called = False
+
+        async def _unexpected_propedit(*args, **kwargs):
+            nonlocal propedit_called
+            propedit_called = True
+            return MkvPropEditResult(exit_code=0, warnings=[], log_lines=[])
+
+        monkeypatch.setattr("app.services.mkvpropedit_runner.is_mkvpropedit_available", lambda: True)
+        monkeypatch.setattr("app.services.mkv_runner.run_mkvpropedit_edit", _unexpected_propedit)
+
+        cfg = JobConfig(
+            container=ContainerMetadataConfig(title="Should Not Apply"),
+            tracks=[
+                TrackEditConfig(id=0, type="video", enabled=True, language="und", default_track=True),
+                TrackEditConfig(id=1, type="audio", enabled=True, language="eng", default_track=True),
+            ],
+            output_mode="save_as",
+            output_path="movies/Existing.mkv",
+            delete_original=True,
+        )
+        with pytest.raises(TargetFileCollisionError):
+            await execute_two_stage_pipeline(
+                src_path,
+                cfg,
+                storage_root=test_settings.storage_dir,
+                source_tracks=_sample_tracks(),
+            )
+        assert propedit_called is False
+        assert src_path.read_bytes() == b"untouched-source"
+        assert existing.read_bytes() == b"do-not-overwrite"
+
+    async def test_instant_save_as_exdev_cross_mount_fallback_moves_atomically(
+        self,
+        test_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import errno
+        from app.services import mkv_runner
+
+        src_path = test_settings.storage_dir / "downloads" / "CrossMount.mkv"
+        src_path.parent.mkdir(parents=True, exist_ok=True)
+        src_path.write_bytes(b"cross-mount-payload")
+
+        real_move = mkv_runner._move_without_overwrite
+        call_count = 0
+
+        def _fake_move_exdev_once(src: Path, dst: Path) -> None:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            real_move(src, dst)
+
+        monkeypatch.setattr("app.services.mkvpropedit_runner.is_mkvpropedit_available", lambda: True)
+        monkeypatch.setattr("app.services.mkv_runner._move_without_overwrite", _fake_move_exdev_once)
+
+        cfg = JobConfig(
+            container=ContainerMetadataConfig(),
+            tracks=[
+                TrackEditConfig(id=0, type="video", enabled=True, language="und", default_track=True),
+                TrackEditConfig(id=1, type="audio", enabled=True, language="eng", default_track=True),
+            ],
+            output_mode="save_as",
+            output_path="movies/CrossMount.mkv",
+            delete_original=True,
+        )
+        result = await execute_two_stage_pipeline(
+            src_path,
+            cfg,
+            storage_root=test_settings.storage_dir,
+            source_tracks=_sample_tracks(),
+        )
+        dest_path = test_settings.storage_dir / "movies" / "CrossMount.mkv"
+        assert call_count == 2
+        assert not src_path.exists()
+        assert dest_path.read_bytes() == b"cross-mount-payload"
+        assert [p.name for p in dest_path.parent.iterdir()] == ["CrossMount.mkv"]
+        assert result.output_rel_filepath == "movies/CrossMount.mkv"

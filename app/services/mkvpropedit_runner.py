@@ -112,6 +112,19 @@ def _append_add_attachment_args(
         argv.extend(["--add-attachment", str(att_path)])
 
 
+def is_instant_save_as_move(config: JobConfig) -> bool:
+    """Return True when Save As is configured to move the file (delete original on success)."""
+    return (
+        config.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS
+        and bool(config.delete_original)
+    )
+
+
+def has_mkvpropedit_operations(argv: Sequence[str]) -> bool:
+    """Return True when `argv` includes at least one mkvpropedit edit/tag/chapter/attachment action."""
+    return len(argv) > 2
+
+
 def can_use_instant_header_edit(
     source_path: Path,
     config: JobConfig,
@@ -122,10 +135,10 @@ def can_use_instant_header_edit(
 ) -> tuple[bool, str | None]:
     """Return `(eligible, reason)` indicating whether `config` can safely use `mkvpropedit`.
 
-    Instant header editing supports in-place `.mkv` Replace jobs where no tracks are
-    added, dropped, reordered, or transcoded. Track headers, BCP-47 languages, flags,
-    chapters (`--chapters`), tag stripping (`--tags`), and full/selective attachment
-    removal (`--delete-attachment`) all execute in-place in under a second.
+    Instant header editing supports `.mkv` Replace jobs and Save As + Delete original
+    moves where no tracks are added, dropped, reordered, or transcoded. Track headers,
+    BCP-47 languages, flags, chapters (`--chapters`), tag stripping (`--tags`), and
+    attachment add/delete (`--delete-attachment` / `--add-attachment`) execute in under a second.
     """
     if not config.prefer_instant_edit:
         return False, "instant edit disabled by config"
@@ -133,8 +146,14 @@ def can_use_instant_header_edit(
     if source_path.suffix.lower() != AppConstants.EXT_MKV:
         return False, "instant edit supports MKV containers only"
 
-    if config.output_mode != AppConstants.OUTPUT_MODE_REPLACE:
-        return False, "instant edit applies only to Replace Original mode"
+    instant_move = is_instant_save_as_move(config)
+    if config.output_mode != AppConstants.OUTPUT_MODE_REPLACE and not instant_move:
+        return (
+            False,
+            "instant edit applies only to Replace Original or Save As (Delete original) mode",
+        )
+    if instant_move and not (config.output_path and config.output_path.strip()):
+        return False, "Save As output path is required"
 
     if config.audio_conversion.enabled:
         return False, "audio conversion requires full remux"

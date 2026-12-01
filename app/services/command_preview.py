@@ -22,6 +22,8 @@ from app.services.mkv_builder import build_mkvmerge_command
 from app.services.mkvpropedit_runner import (
     build_mkvpropedit_command,
     can_use_instant_header_edit,
+    has_mkvpropedit_operations,
+    is_instant_save_as_move,
 )
 from app.services.subtitle_service import (
     SubtitleExtractSpec,
@@ -154,6 +156,14 @@ def build_job_command_preview(
     )
 
     if instant_ok:
+        instant_move = is_instant_save_as_move(config)
+        final_move_path: Path | None = None
+        if instant_move:
+            _, final_move_path = _resolve_preview_output_paths(
+                source_path,
+                config,
+                storage_root,
+            )
         argv = build_mkvpropedit_command(
             source_path,
             config,
@@ -162,14 +172,26 @@ def build_job_command_preview(
             resolved_add_attachments=add_att_list,
             chapters_xml_path=symbolic_chapters,
         )
-        stages = [
-            CliPreviewStage(
-                label="Instant Header Edit",
-                tool=AppConstants.TOOL_MKVPROPEDIT,
-                command=shlex.join(argv),
-                argv=argv,
+        stages: list[CliPreviewStage] = []
+        if (not instant_move) or has_mkvpropedit_operations(argv):
+            stages.append(
+                CliPreviewStage(
+                    label="Instant Header Edit",
+                    tool=AppConstants.TOOL_MKVPROPEDIT,
+                    command=shlex.join(argv),
+                    argv=argv,
+                )
             )
-        ]
+        if instant_move and final_move_path is not None:
+            mv_argv = [AppConstants.TOOL_MV, "-n", str(source_path), str(final_move_path)]
+            stages.append(
+                CliPreviewStage(
+                    label="Move to Save As Destination (Atomic Rename)",
+                    tool=AppConstants.TOOL_MV,
+                    command=shlex.join(mv_argv),
+                    argv=mv_argv,
+                )
+            )
         return JobCommandPreviewResponse(
             mode=AppConstants.CLI_PREVIEW_MODE_INSTANT,  # type: ignore[arg-type]
             instant_edit_eligible=True,

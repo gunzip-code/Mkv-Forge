@@ -51,7 +51,7 @@
   <script defer src="/static/js/api.js?v=0.1.0-p19.14"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.1"></script>
-  <script defer src="/static/js/editor.js?v=0.1.0-p19.15"></script>
+  <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
   <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
@@ -3022,7 +3022,7 @@
               <div class="space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <h2 class="ui-section-title">Output Behavior</h2>
-                  <span x-show="editor.outputMode !== C.EDITOR.OUTPUT_REPLACE" class="ui-status ui-status-ok">
+                  <span x-show="editor.outputMode !== C.EDITOR.OUTPUT_REPLACE && !(editor.outputMode === C.EDITOR.OUTPUT_SAVE_AS && editor.saveAs.deleteOriginal)" class="ui-status ui-status-ok">
                     Original Untouched
                   </span>
                 </div>
@@ -3083,7 +3083,7 @@
                     <div class="flex items-center justify-between gap-3 border-t border-subtle pt-3">
                       <div class="min-w-0">
                         <p class="text-xs font-medium text-ink-primary">Delete original file</p>
-                        <p class="mt-0.5 text-xs text-ink-muted">Removes original source only after Save As succeeds.
+                        <p class="mt-0.5 text-xs text-ink-muted">Moves directly (Instant Edit eligible for header-only edits) or removes original after Save As succeeds.
                         </p>
                       </div>
                       <button type="button" role="switch" aria-label="Delete original file after Save As"
@@ -3269,8 +3269,9 @@
                     </p>
                     <p x-show="editor && editor.outputMode === C.EDITOR.OUTPUT_SAVE_AS && !editorOutputPreview.isSaveAsInvalid"
                       class="mt-0.5 truncate text-xs text-accent">
-                      Saves to <strong class="font-mono font-semibold" x-text="editorOutputPreview.targetDisplayPath"></strong>
-                      • original untouched
+                      <span x-text="editor && editor.saveAs && editor.saveAs.deleteOriginal ? 'Moves to ' : 'Saves to '"></span>
+                      <strong class="font-mono font-semibold" x-text="editorOutputPreview.targetDisplayPath"></strong>
+                      <span x-text="editor && editor.saveAs && editor.saveAs.deleteOriginal ? ' • original removed' : ' • original untouched'"></span>
                     </p>
                     <p x-show="editor && editor.outputMode === C.EDITOR.OUTPUT_KEEP_BOTH"
                       class="mt-0.5 truncate text-xs text-[var(--color-status-ok)]">

@@ -1744,7 +1744,13 @@
     if (Boolean(editorState.rebuildContainer)) return false;
     if (!hasPendingChanges(editorState, fileDetail)) return false;
     if (isMp4File(fileDetail)) return false;
-    if (editorState.outputMode !== EDITOR.OUTPUT_REPLACE) return false;
+    const isSaveAsMove =
+      editorState.outputMode === EDITOR.OUTPUT_SAVE_AS &&
+      Boolean(editorState.saveAs && editorState.saveAs.deleteOriginal);
+    if (editorState.outputMode !== EDITOR.OUTPUT_REPLACE && !isSaveAsMove) return false;
+    if (isSaveAsMove && buildOutputPreview(editorState, fileDetail).isSaveAsInvalid) {
+      return false;
+    }
     if (editorState.audioFix && editorState.audioFix.enabled && findSelectedSourceAudio(editorState)) {
       return false;
     }

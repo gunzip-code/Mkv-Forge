@@ -142,6 +142,19 @@ def test_dockerfile_and_ci_use_trixie_python313_and_upstream_mkvtoolnix_repo() -
     assert len(app_version_args) == WorkflowTestConstants.EXPECTED_APP_VERSION_ARG_COUNT
 
 
+def test_docker_publish_syncs_readme_to_dockerhub_safely() -> None:
+    """Docker Hub README sync runs on non-PR events, rewrites relative URLs, and respects 100-byte short description limit."""
+    content = _read_workflow(WorkflowTestConstants.DOCKER_PUBLISH_WORKFLOW)
+
+    assert "dockerhub-readme:" in content
+    assert "peter-evans/dockerhub-description@v4" in content
+    assert "readme-filepath: ./README.md" in content
+    assert "enable-url-completion: true" in content
+    match = re.search(r'^\s+short-description:\s*"([^"]+)"\s*$', content, re.MULTILINE)
+    assert match is not None, "Expected explicit short-description in dockerhub-readme job"
+    assert len(match.group(1).encode("utf-8")) <= 100
+
+
 # ---------------------------------------------------------------------------
 # 2. ghcr-cleanup.yml Policy & Multi-Arch Safety Tests
 # ---------------------------------------------------------------------------

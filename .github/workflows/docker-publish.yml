@@ -154,3 +154,37 @@ jobs:
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-rc') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dockerhub-readme:
+    name: Sync README to Docker Hub
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check if Docker Hub credentials are configured
+        id: dockerhub_check
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "image=${DH_USER}/mkv-forge" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "image=${DOCKERHUB_DEFAULT_REPO}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update Docker Hub repository description
+        if: steps.dockerhub_check.outputs.enabled == 'true'
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ steps.dockerhub_check.outputs.image }}
+          short-description: "Self-hosted web UI for MKVToolNix & FFmpeg - fix audio, chapters, subtitles & cover art."
+          readme-filepath: ./README.md
+          enable-url-completion: true

@@ -28,7 +28,11 @@ If you watch movies or TV shows on **Plex, Jellyfin, Emby, Infuse, or a TV/Sound
 * **"Why does Plex or Jellyfin pick the wrong audio language?"** — Audio and subtitle tracks are often left untagged as **`und` (Undefined)** or set to the wrong default track.
 * **"I just want to add a subtitle file or drop 10 languages I don't speak"** — Without opening a complicated desktop program, re-encoding the video, or typing command-line flags.
 
-**MKV Forge** gives you a clean, modern web app that runs on your home server or NAS and works just as smoothly on your **phone** as it does on your **desktop**. Because it **never re-encodes your video**, there is **zero video quality loss** and movies finish processing in seconds.
+**MKV Forge** is a modern, self-hosted web UI powered by **MKVToolNix** and **FFmpeg**. It runs on your home server or NAS and works just as smoothly on your **phone** as it does on your **desktop**. Because it **never re-encodes your video**, there is **zero video quality loss** and movies finish processing in seconds.
+
+### How Is It Different?
+* **vs. Tdarr / Unmanic:** Those are automated background transcoding pipelines. MKV Forge is a fast, hands-on workshop—no video re-encoding, no surprise changes, and you preview everything before running.
+* **vs. Desktop MKVToolNix GUI (or VNC containers):** Built natively for your browser and phone—with instant `<1s` header/tag/chapter/cover-art edits, a visual chapter scene picker, and one-click surround sound conversion.
 
 ---
 

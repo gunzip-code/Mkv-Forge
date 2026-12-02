@@ -19,6 +19,7 @@ from app.api.chapters import router as chapters_router
 from app.api.dashboard import router as dashboard_router
 from app.api.events import router as events_router
 from app.api.file_ops import router as file_ops_router
+from app.api.split_join import router as split_join_router
 from app.api.files import router as files_router
 from app.api.folders import router as folders_router
 from app.api.health import router as health_router
@@ -204,6 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(maintenance_router)
     application.include_router(uploads_router)
     application.include_router(file_ops_router)
+    application.include_router(split_join_router)
     application.include_router(files_router)
     application.include_router(chapters_router)
     application.include_router(folders_router)

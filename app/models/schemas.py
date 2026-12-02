@@ -1151,15 +1151,159 @@ class ExternalTrackConfig(BaseModel):
         return self
 
 
-class JobConfig(BaseModel):
-    """Full remux, copy, integrity verification, or sidecar subtitle export specification."""
+def _validate_safe_mkv_filename(raw_name: str, field_label: str = "filename") -> str:
+    """Validate a single `.mkv` output filename (no path separators, hidden prefix, or temp markers)."""
+    cleaned = str(raw_name or "").strip()
+    if not cleaned:
+        raise ValueError(f"{field_label} must not be empty")
+    if "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
+        raise ValueError(f"{field_label} must not contain path separators")
+    if cleaned in (".", "..") or cleaned.startswith("."):
+        raise ValueError(f"{field_label} must not start with '.'")
+    lower = cleaned.lower()
+    if AppConstants.TEMP_MARKER in lower or lower.endswith(AppConstants.TEMP_REMUX_SUFFIX):
+        raise ValueError(f"{field_label} must not use reserved temp markers")
+    if not lower.endswith(AppConstants.EXT_MKV):
+        raise ValueError(f"{field_label} must end with {AppConstants.EXT_MKV}")
+    return cleaned
+
+
+class SplitSegmentSpec(BaseModel):
+    """One segment produced by timeline cut points in a Split / Trim operation."""
 
     model_config = ConfigDict(frozen=True)
 
-    operation: Literal["remux", "copy", "verify", "export_subtitles"] = AppConstants.JOB_OP_REMUX  # type: ignore[assignment]
+    start_ms: int = Field(ge=0)
+    end_ms: int | None = Field(default=None, ge=1)
+    keep: bool = True
+    filename: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _validate_segment(self) -> "SplitSegmentSpec":
+        if self.end_ms is not None and self.end_ms <= self.start_ms:
+            raise ValueError("Segment end_ms must be strictly greater than start_ms")
+        if self.keep:
+            _validate_safe_mkv_filename(self.filename, "Segment filename")
+        return self
+
+
+class SplitJobConfig(BaseModel):
+    """Lossless MKV Split / Trim specification (timeline cuts or size-based split)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: Literal["timeline", "size"] = AppConstants.SPLIT_MODE_TIMELINE  # type: ignore[assignment]
+    destination_folder: str = "/"
+    delete_original: bool = False
+    cut_points_ms: list[int] = Field(
+        default_factory=list,
+        max_length=AppConstants.SPLIT_MAX_CUTS,
+    )
+    segments: list[SplitSegmentSpec] = Field(
+        default_factory=list,
+        max_length=AppConstants.SPLIT_MAX_PARTS_GUARD,
+    )
+    merge_kept_segments: bool = False
+    merged_output_filename: str | None = None
+    chapter_split_numbers: list[int] | None = None
+    split_all_chapters: bool = False
+    max_size_mb: int | None = Field(
+        default=None,
+        ge=AppConstants.SPLIT_MIN_SIZE_MB,
+        le=AppConstants.SPLIT_MAX_SIZE_MB,
+    )
+    base_filename: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_split_config(self) -> "SplitJobConfig":
+        if self.mode == AppConstants.SPLIT_MODE_SIZE:
+            if self.max_size_mb is None:
+                raise ValueError("max_size_mb is required when split mode is 'size'")
+            base = str(self.base_filename or "").strip()
+            if not base or "/" in base or "\\" in base or "\x00" in base or base.startswith("."):
+                raise ValueError("base_filename must be a valid non-empty filename stem")
+            if AppConstants.TEMP_MARKER in base.lower():
+                raise ValueError("base_filename must not contain reserved temp markers")
+            return self
+
+        # Timeline mode
+        if not self.cut_points_ms:
+            raise ValueError("At least one cut point is required for timeline split/trim")
+        prev = 0
+        for cut in self.cut_points_ms:
+            if cut <= prev:
+                raise ValueError("cut_points_ms must be strictly ascending positive integers")
+            prev = cut
+        if len(self.segments) != len(self.cut_points_ms) + 1:
+            raise ValueError("segments count must equal len(cut_points_ms) + 1")
+        # Enforce strict contiguity between cut_points_ms and segment bounds
+        for idx, seg in enumerate(self.segments):
+            expected_start = 0 if idx == 0 else self.cut_points_ms[idx - 1]
+            expected_end = (
+                self.cut_points_ms[idx] if idx < len(self.cut_points_ms) else None
+            )
+            if seg.start_ms != expected_start or seg.end_ms != expected_end:
+                raise ValueError(
+                    f"Segment #{idx + 1} bounds ({seg.start_ms}..{seg.end_ms}) "
+                    f"must align contiguously with cut_points_ms ({expected_start}..{expected_end})"
+                )
+        kept = [seg for seg in self.segments if seg.keep]
+        if not kept:
+            raise ValueError("At least one segment must be kept")
+        if self.merge_kept_segments and len(kept) >= 2:
+            if not self.merged_output_filename:
+                raise ValueError(
+                    "merged_output_filename is required when merge_kept_segments is enabled"
+                )
+            _validate_safe_mkv_filename(
+                self.merged_output_filename, "merged_output_filename"
+            )
+        else:
+            seen_names: set[str] = set()
+            for seg in kept:
+                lower_name = seg.filename.strip().lower()
+                if lower_name in seen_names:
+                    raise ValueError(f"Duplicate output segment filename: {seg.filename!r}")
+                seen_names.add(lower_name)
+        return self
+
+
+class JoinJobConfig(BaseModel):
+    """Lossless multi-part MKV Join / Append specification."""
+
+    model_config = ConfigDict(frozen=True)
+
+    part_filepaths: list[str] = Field(
+        min_length=AppConstants.JOIN_MIN_FILES,
+        max_length=AppConstants.JOIN_MAX_FILES,
+    )
+    destination_folder: str = "/"
+    output_filename: str = Field(min_length=1, max_length=255)
+    generate_boundary_chapters: bool = True
+    delete_originals: bool = False
+
+    @model_validator(mode="after")
+    def _validate_join_config(self) -> "JoinJobConfig":
+        _validate_safe_mkv_filename(self.output_filename, "output_filename")
+        normalized = [p.strip().lstrip("/") for p in self.part_filepaths]
+        if any(not p for p in normalized):
+            raise ValueError("All part_filepaths must be non-empty")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("part_filepaths must not contain duplicate files")
+        return self
+
+
+class JobConfig(BaseModel):
+    """Full remux, copy, integrity verification, sidecar export, split, or join specification."""
+
+    model_config = ConfigDict(frozen=True)
+
+    operation: Literal["remux", "copy", "verify", "export_subtitles", "split", "join"] = AppConstants.JOB_OP_REMUX  # type: ignore[assignment]
     copy_destination_folder: str | None = None
     verify_mode: Literal["quick", "deep"] = AppConstants.VERIFY_MODE_QUICK  # type: ignore[assignment]
     export_subtitle_track_ids: list[int] = Field(default_factory=list)
+    split_config: SplitJobConfig | None = None
+    join_config: JoinJobConfig | None = None
     container: ContainerMetadataConfig = Field(default_factory=ContainerMetadataConfig)
     audio_conversion: AudioConversionConfig = Field(
         default_factory=AudioConversionConfig
@@ -1185,7 +1329,15 @@ class JobConfig(BaseModel):
                     "copy_destination_folder is required when operation is 'copy'"
                 )
             return self
-        if self.operation == AppConstants.JOB_OP_VERIFY:
+        if self.operation in (AppConstants.JOB_OP_VERIFY, AppConstants.JOB_OP_EXPORT_SUBTITLES):
+            return self
+        if self.operation == AppConstants.JOB_OP_SPLIT:
+            if self.split_config is None:
+                raise ValueError("split_config is required when operation is 'split'")
+            return self
+        if self.operation == AppConstants.JOB_OP_JOIN:
+            if self.join_config is None:
+                raise ValueError("join_config is required when operation is 'join'")
             return self
         if self.output_mode == "save_as":
             if self.output_path is None or not self.output_path.strip():
@@ -2018,6 +2170,122 @@ class JobCommandPreviewResponse(BaseModel):
     instant_edit_eligible: bool
     instant_edit_skip_reason: str | None = None
     stages: list[CliPreviewStage] = Field(default_factory=list)
+
+
+class SplitPreviewRequest(BaseModel):
+    """Request payload for POST /api/files/{file_id}/split/preview and /split."""
+
+    model_config = ConfigDict(frozen=True)
+
+    split_config: SplitJobConfig
+
+
+class SplitPreviewResponse(BaseModel):
+    """Read-only preview for MKV Split / Trim."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: Literal["timeline", "size"]
+    destination_folder: str
+    planned_outputs: list[str] = Field(default_factory=list)
+    estimated_parts_count: int = 0
+    collisions: list[str] = Field(default_factory=list)
+    disk_space_ok: bool = True
+    disk_space_warning: str | None = None
+    command: str
+    argv: list[str] = Field(default_factory=list)
+
+
+class SplitEnqueueResponse(BaseModel):
+    """Response payload for POST /api/files/{file_id}/split."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job: JobItemResponse
+    planned_outputs: list[str] = Field(default_factory=list)
+
+
+class JoinPartTrackSignature(BaseModel):
+    """Compact media compatibility summary for one part in a Join / Append operation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    file_id: int
+    filepath: str
+    filename: str
+    size_bytes: int = 0
+    duration_us: int = 0
+    resolution: str | None = None
+    video_codec: str | None = None
+    video_dynamic_range: str | None = None
+    video_bit_depth: int | None = None
+    video_count: int = 0
+    audio_summary: str = ""
+    audio_count: int = 0
+    subtitle_count: int = 0
+
+
+class JoinCompatibilityIssue(BaseModel):
+    """One compatibility error (blocking) or warning (non-blocking) for Join / Append."""
+
+    model_config = ConfigDict(frozen=True)
+
+    severity: Literal["error", "warning"]
+    part_index: int | None = None
+    filename: str | None = None
+    message: str
+
+
+class JoinPreviewRequest(BaseModel):
+    """Request payload for POST /api/files/join/preview and POST /api/files/join."""
+
+    model_config = ConfigDict(frozen=True)
+
+    file_ids: list[int] = Field(
+        min_length=AppConstants.JOIN_MIN_FILES,
+        max_length=AppConstants.JOIN_MAX_FILES,
+    )
+    destination_folder: str = "/"
+    output_filename: str = Field(min_length=1, max_length=255)
+    generate_boundary_chapters: bool = True
+    delete_originals: bool = False
+
+    @model_validator(mode="after")
+    def _validate_unique_ids(self) -> "JoinPreviewRequest":
+        _validate_safe_mkv_filename(self.output_filename, "output_filename")
+        if len(set(self.file_ids)) != len(self.file_ids):
+            raise ValueError("file_ids must not contain duplicate files")
+        return self
+
+
+class JoinPreviewResponse(BaseModel):
+    """Read-only compatibility, output path, disk check, and CLI preview for Join / Append."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: Literal["compatible", "warning", "incompatible"]
+    can_join: bool
+    parts: list[JoinPartTrackSignature] = Field(default_factory=list)
+    issues: list[JoinCompatibilityIssue] = Field(default_factory=list)
+    destination_folder: str
+    output_rel_filepath: str
+    collision_exists: bool = False
+    total_size_bytes: int = 0
+    total_duration_us: int = 0
+    disk_space_ok: bool = True
+    disk_space_warning: str | None = None
+    command: str
+    argv: list[str] = Field(default_factory=list)
+
+
+class JoinEnqueueResponse(BaseModel):
+    """Response payload for POST /api/files/join."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job: JobItemResponse
+    output_rel_filepath: str
+    part_count: int
 
 
 

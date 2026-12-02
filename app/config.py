@@ -160,6 +160,7 @@ class AppConstants:
     TEMP_MARKER: str = ".mkvforge."
     TEMP_REMUX_SUFFIX: str = ".mkvforge.tmp"
     TEMP_CHAPTERS_SUFFIX: str = ".mkvforge.chapters.xml"
+    SPLIT_STAGING_DIR_PREFIX: str = ".mkvforge_split_"
     KEEP_BOTH_INFIX: str = ".remux"
     MACOS_APPLEDOUBLE_PREFIX: str = "._"
     MAX_KEEP_BOTH_COLLISIONS: int = 10_000
@@ -870,12 +871,30 @@ class AppConstants:
     JOB_OP_COPY: str = "copy"
     JOB_OP_VERIFY: str = "verify"
     JOB_OP_EXPORT_SUBTITLES: str = "export_subtitles"
+    JOB_OP_SPLIT: str = "split"
+    JOB_OP_JOIN: str = "join"
     JOB_OP_DELETE: str = "delete"
     JOB_OP_MOVE: str = "move"
     JOB_OP_RENAME: str = "rename"
     JOB_STAGE_VERIFYING: str = "verifying"
     JOB_STAGE_SUBTITLE_CONVERT: str = "converting_subtitles"
     JOB_STAGE_SUBTITLE_EXPORT: str = "exporting_subtitles"
+    JOB_STAGE_SPLITTING: str = "splitting"
+    JOB_STAGE_JOINING: str = "joining"
+
+    # Split / Trim & Join / Append
+    SPLIT_MODE_TIMELINE: str = "timeline"
+    SPLIT_MODE_SIZE: str = "size"
+    SPLIT_MIN_SIZE_MB: int = 10
+    SPLIT_MAX_SIZE_MB: int = 1_048_576
+    SPLIT_MAX_CUTS: int = 199
+    SPLIT_MAX_PARTS_GUARD: int = 200
+    SPLIT_DEFAULT_SIZE_PRESETS_MB: tuple[int, ...] = (4096, 8192, 25600)
+    JOIN_MIN_FILES: int = 2
+    JOIN_MAX_FILES: int = 50
+    JOIN_COMPAT_COMPATIBLE: str = "compatible"
+    JOIN_COMPAT_WARNING: str = "warning"
+    JOIN_COMPAT_INCOMPATIBLE: str = "incompatible"
 
     # Subtitle conversion & sidecar .srt export constants
     SUBTITLE_FORMAT_SRT: str = "srt"

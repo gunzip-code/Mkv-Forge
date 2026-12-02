@@ -43,16 +43,18 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.1" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.18"></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.4" />
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.20"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.14"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.2"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
-  <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.9"></script>
+  <script defer src="/static/js/chapters_controller.js?v=0.1.0-p19.10"></script>
+  <script defer src="/static/js/split_join_engine.js?v=0.1.0-p19.2"></script>
+  <script defer src="/static/js/split_join_controller.js?v=0.1.0-p19.5"></script>
   <script defer src="/static/js/pull_refresh.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/toast_stack.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/charts.js?v=0.1.0-p17.7"></script>
@@ -62,7 +64,7 @@
   <script defer src="/static/js/batch.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.20"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.23"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -1425,15 +1427,26 @@
                 class="shrink-0 rounded-ui-sm px-2 py-1 text-xs font-medium text-ink-secondary transition hover:bg-[var(--color-hover-fill)] hover:text-ink-primary sm:hidden">
                 Clear
               </button>
-              <div class="flex w-full items-center justify-between gap-2 sm:w-auto">
-                <button type="button" @click="openBatchModalForSelection()" class="ui-btn ui-btn-sm ui-btn-primary">
-                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path
-                      d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-3 9h-4v4h-2v-4H7V9h4V5h2v4h4v2z">
-                    </path>
-                  </svg>
-                  <span>Batch Process…</span>
-                </button>
+              <div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" @click="openBatchModalForSelection()" class="ui-btn ui-btn-sm ui-btn-primary">
+                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path
+                        d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-3 9h-4v4h-2v-4H7V9h4V5h2v4h4v2z">
+                      </path>
+                    </svg>
+                    <span>Batch Process…</span>
+                  </button>
+                  <button type="button" x-show="selectedFileCount >= 2" @click="openJoinModal(selectedFileIds)"
+                    class="ui-btn ui-btn-sm ui-btn-secondary">
+                    <svg class="h-3.5 w-3.5 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path
+                        d="M17 20.41L18.41 19 15 15.59 13.59 17 17 20.41zM7.5 8H11v5.59L5.59 19 7 20.41l6-6V8h3.5L12 3.5 7.5 8z">
+                      </path>
+                    </svg>
+                    <span>Join…</span>
+                  </button>
+                </div>
                 <button type="button" @click="clearSelection()"
                   class="hidden shrink-0 rounded-ui-sm px-2 py-1 text-xs font-medium text-ink-secondary transition hover:bg-[var(--color-hover-fill)] hover:text-ink-primary sm:inline">
                   Clear
@@ -1452,6 +1465,26 @@
                   <div x-cloak x-show="bulkActionsMenuOpen" x-transition.opacity.duration.100ms
                     @click.outside="bulkActionsMenuOpen = false; _scheduleMobileNavSync()" role="menu" aria-label="More selection actions"
                     class="ui-menu-panel bg-elevated border border-default shadow-elevated absolute right-0 top-10 z-40 w-44 max-w-[calc(100vw-1.5rem)] overflow-hidden">
+                    <button type="button" role="menuitem" x-show="singleSelectedFile"
+                      @click="bulkActionsMenuOpen = false; openSplitModal(singleSelectedFile)"
+                      class="ui-menu-item justify-start">
+                      <svg class="h-4 w-4 shrink-0 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path
+                          d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z">
+                        </path>
+                      </svg>
+                      <span>Split / Trim…</span>
+                    </button>
+                    <button type="button" role="menuitem" x-show="selectedFileCount >= 2"
+                      @click="bulkActionsMenuOpen = false; openJoinModal(selectedFileIds)"
+                      class="ui-menu-item justify-start">
+                      <svg class="h-4 w-4 shrink-0 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path
+                          d="M17 20.41L18.41 19 15 15.59 13.59 17 17 20.41zM7.5 8H11v5.59L5.59 19 7 20.41l6-6V8h3.5L12 3.5 7.5 8z">
+                        </path>
+                      </svg>
+                      <span>Join / Append…</span>
+                    </button>
                     <button type="button" role="menuitem" x-show="singleSelectedFile"
                       @click="bulkActionsMenuOpen = false; openRenameFileModal(singleSelectedFile)"
                       class="ui-menu-item justify-start">
@@ -2192,6 +2225,15 @@
               </div>
 
               <div class="flex shrink-0 items-center gap-2">
+                <button type="button" x-show="editorFile" @click="openSplitModal(editorFile)"
+                  :disabled="isEditorFileBusy" class="ui-btn ui-btn-secondary shrink-0">
+                  <svg class="h-3.5 w-3.5 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path
+                      d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z">
+                    </path>
+                  </svg>
+                  <span class="hidden sm:inline">Split / Trim</span>
+                </button>
                 <button type="button" x-show="editorFile" @click="rescanEditorFile()"
                   :disabled="editorRescanning || isEditorFileBusy" class="ui-btn ui-btn-secondary shrink-0">
                   <svg class="h-3.5 w-3.5" :class="editorRescanning ? 'animate-spin text-accent' : ''" viewBox="0 0 24 24"
@@ -7115,6 +7157,21 @@
           </span>
         </button>
 
+        <!-- File-only Split / Trim (Visual Timeline Cuts & By-Size Split Sheet) -->
+        <button type="button" role="menuitem" x-show="contextMenu && contextMenu.kind === 'file'"
+          @click="runContextMenuAction('split')"
+          :disabled="isContextMenuFileBusy || isContextMenuFileScanning || isContextMenuFileScanError"
+          class="ui-menu-item">
+          <span class="flex items-center gap-2.5">
+            <svg class="h-4 w-4 shrink-0 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z">
+              </path>
+            </svg>
+            <span>Split / Trim…</span>
+          </span>
+        </button>
+
         <!-- File-only Info (read-only metadata inspection; disabled while scanning) -->
         <button type="button" role="menuitem" x-show="contextMenu && contextMenu.kind === 'file'"
           @click="runContextMenuAction('info')" :disabled="isContextMenuFileScanning" class="ui-menu-item">
@@ -7719,6 +7776,11 @@
                 @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openEditor(target, { openChapters: true }); }"
                 class="ui-btn ui-btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
                 Chapters
+              </button>
+              <button type="button" :disabled="isInfoModalReadonly"
+                @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openSplitModal(target); }"
+                class="ui-btn ui-btn-secondary disabled:opacity-40 disabled:cursor-not-allowed">
+                Split / Trim
               </button>
               <button type="button" :disabled="isInfoModalReadonly"
                 @click="if (!isInfoModalReadonly) { const target = infoModal.data; closeFileInfoModal(); openVerifyFilesModal([target.id], { title: target.filename }); }"
@@ -8354,6 +8416,898 @@
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- VISUAL SPLIT / TRIM SHEET (Timeline Cuts + Separate By Size Mode)   -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="splitModal !== null" @keydown.window="handleSplitKeydown($event)"
+      class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-labelledby="split-modal-title">
+      <div x-show="splitModal !== null" x-transition.opacity @click="if (!splitModal || !splitModal.submitting) closeSplitModal()"
+        class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+
+      <template x-if="splitModal">
+        <div x-show="splitModal !== null" x-transition
+          class="ui-sheet relative z-10 flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-4 py-3.5 sm:px-6">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 id="split-modal-title" class="text-base font-semibold text-ink-primary">Split / Trim</h2>
+                <span class="ui-tag font-mono text-[11px]"
+                  x-text="splitModal.mode === C.SPLIT_JOIN.MODE_SIZE ? 'By Size' : 'Timeline Cuts'"></span>
+                <span x-show="splitModal.durationMs > 0" class="ui-num font-mono text-xs text-ink-muted"
+                  x-text="Ch.formatChapterTime(splitModal.durationMs)"></span>
+                <span x-show="splitModal.sizeBytes > 0" class="font-mono text-xs text-ink-muted"
+                  x-text="Fmt.formatBytes(splitModal.sizeBytes)"></span>
+              </div>
+              <p class="mt-0.5 truncate font-mono text-xs text-ink-muted" :title="splitModal.filename"
+                x-text="splitModal.filename"></p>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button type="button" x-show="splitModal.undoSnapshot" @click="undoSplitEdit()"
+                class="ui-btn ui-btn-secondary min-h-[36px] px-2.5 text-xs">
+                Undo
+              </button>
+              <button type="button" @click="closeSplitModal()" :disabled="splitModal.submitting"
+                aria-label="Close split sheet"
+                class="ui-btn-icon text-ink-muted hover:text-ink-primary disabled:opacity-40">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z">
+                  </path>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Scrollable Body -->
+          <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+            <!-- Error Banner -->
+            <div x-show="splitModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)] break-words"
+              x-text="splitModal.error"></div>
+
+            <!-- ========================================================= -->
+            <!-- MODE A: VISUAL TIMELINE CUTS & SEGMENT CARDS              -->
+            <!-- ========================================================= -->
+            <div x-show="splitModal.mode === C.SPLIT_JOIN.MODE_TIMELINE" class="space-y-4">
+              <!-- Interactive Timeline Scrubber -->
+              <div class="space-y-2 rounded-ui-lg border border-subtle bg-inset p-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="font-medium text-ink-primary">Click anywhere on the timeline to inspect &amp; place a cut</span>
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-ink-muted"
+                      x-text="`${splitModal.cutPointsMs.length} ${splitModal.cutPointsMs.length === 1 ? 'cut' : 'cuts'}`"></span>
+                    <button type="button" x-show="splitModal.cutPointsMs.length > 0" @click="clearAllSplitCuts()"
+                      class="rounded-ui-sm px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-status-err)] transition hover:bg-[var(--color-status-err-bg)]">
+                      Clear Cuts
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Video-editor style timeline track with scissors cut markers & hover timestamp -->
+                <div class="relative pt-5 select-none">
+                  <!-- Floating Hover Timestamp Pill -->
+                  <div x-show="splitModal.hoverTimelineMs !== null"
+                    :style="splitModal.hoverTimelineMs !== null ? `left: ${splitTimelinePercent(splitModal.hoverTimelineMs)}%` : ''"
+                    class="pointer-events-none absolute top-0 z-30 -translate-x-1/2 rounded-ui-sm border border-default bg-elevated px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink-primary shadow-sm">
+                    <span x-text="splitModal.hoverTimelineMs !== null ? Ch.formatChapterTime(splitModal.hoverTimelineMs) : ''"></span>
+                  </div>
+
+                  <div @click="onSplitTimelineClick($event)"
+                    @mousemove="onSplitTimelineMove($event)"
+                    @mouseleave="onSplitTimelineLeave()"
+                    role="button" tabindex="0"
+                    aria-label="Movie timeline scrubber; click to preview a cut point"
+                    class="relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-ui-md border border-default bg-surface">
+                    <!-- Empty full-movie bar when no cuts yet -->
+                    <div x-show="splitModal.segments.length === 0"
+                      class="flex h-full w-full items-center justify-center bg-accent/10 text-xs font-mono text-ink-muted">
+                      <span>00:00:00</span>
+                      <span class="mx-2">—</span>
+                      <span x-text="splitModal.durationMs > 0 ? Ch.formatChapterTime(splitModal.durationMs) : 'End'"></span>
+                    </div>
+                    <!-- Segment strips -->
+                    <template x-for="(seg, si) in splitModal.segments" :key="`tseg-${si}-${seg.start_ms}`">
+                      <div :style="`width: ${splitSegmentWidthPercent(seg)}%`"
+                        :class="seg.keep ? 'bg-accent/25 border-r border-accent/40' : 'bg-inset/80 border-r border-subtle opacity-45'"
+                        class="flex h-full min-w-0 items-center justify-center overflow-hidden px-1 transition">
+                        <span class="truncate font-mono text-[11px] font-semibold"
+                          :class="seg.keep ? 'text-ink-primary' : 'text-ink-muted line-through'"
+                          x-text="`#${si + 1}`"></span>
+                      </div>
+                    </template>
+                  </div>
+
+                  <!-- Committed Cut Markers (Scissors handle + vertical dashed cut line) -->
+                  <template x-for="(cutMs, ci) in splitModal.cutPointsMs" :key="`tcut-${ci}-${cutMs}`">
+                    <div :style="`left: ${splitTimelinePercent(cutMs)}%`"
+                      class="pointer-events-none absolute top-1.5 bottom-0 z-10 -translate-x-1/2">
+                      <span aria-hidden="true"
+                        class="absolute top-3.5 bottom-0 left-1/2 -translate-x-1/2 border-l-2 border-dashed border-[var(--color-status-warn)]"></span>
+                      <button type="button" @click.stop="onSplitScissorTap(cutMs)"
+                        :title="`Cut at ${Ch.formatChapterTime(cutMs)} — tap to inspect, double-tap to remove`"
+                        :aria-label="`Inspect or double-tap to remove cut at ${Ch.formatChapterTime(cutMs)}`"
+                        class="pointer-events-auto relative inline-flex items-center justify-center rounded-full border border-[var(--color-status-warn)] bg-surface p-1 text-[var(--color-status-warn)] shadow-sm transition hover:scale-110 hover:bg-[var(--color-status-warn)] hover:text-canvas focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                        <svg class="h-3.5 w-3.5 -rotate-90" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path
+                            d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z">
+                          </path>
+                        </svg>
+                      </button>
+                    </div>
+                  </template>
+
+                  <!-- Active Draft Peek Playhead Cursor -->
+                  <div x-show="splitModal.draftPeek"
+                    :style="splitModal.draftPeek ? `left: ${splitTimelinePercent(splitModal.draftPeek.tsMs)}%` : ''"
+                    class="pointer-events-none absolute top-2 bottom-0 z-20 -translate-x-1/2">
+                    <span aria-hidden="true"
+                      class="block h-2 w-2 rounded-full bg-accent mx-auto"></span>
+                    <span aria-hidden="true"
+                      class="block h-[calc(100%-0.5rem)] w-0.5 bg-accent mx-auto"></span>
+                  </div>
+                </div>
+
+                <!-- Action Toolbar -->
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                  <!-- From Chapters Popover -->
+                  <div class="relative">
+                    <button type="button"
+                      @click="splitModal.chaptersPopoverOpen = !splitModal.chaptersPopoverOpen; splitModal.scanOpen = false"
+                      :disabled="splitModal.chaptersLoading || splitModal.chapters.length < 2"
+                      class="ui-btn ui-btn-secondary min-h-[36px] px-3 text-xs disabled:opacity-40">
+                      <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M4 6h16v2H4V6zm0 5h10v2H4v-2zm0 5h16v2H4v-2z"></path>
+                      </svg>
+                      <span x-text="splitModal.chaptersLoading ? 'Chapters…' : `From Chapters (${splitModal.chapters.length})`"></span>
+                    </button>
+
+                    <div x-cloak x-show="splitModal.chaptersPopoverOpen"
+                      @click.outside="splitModal.chaptersPopoverOpen = false"
+                      class="absolute left-0 top-10 z-30 w-72 max-w-[calc(100vw-2.5rem)] space-y-2.5 rounded-ui-lg border border-default bg-elevated p-3 shadow-elevated">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-ink-primary">Split by Chapters</span>
+                        <label class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-secondary">
+                          <input type="checkbox" x-model="splitModal.useChapterTitles" class="accent-[var(--color-accent)]" />
+                          <span>Use titles</span>
+                        </label>
+                      </div>
+                      <button type="button" @click="applySplitAllChapters()"
+                        class="ui-btn ui-btn-primary w-full justify-center min-h-[36px] text-xs">
+                        Cut All Chapters (<span x-text="splitModal.chapters.length"></span> parts)
+                      </button>
+                      <div class="max-h-44 space-y-1 overflow-y-auto border-t border-subtle pt-2">
+                        <p class="text-[11px] text-ink-muted">Or cut before specific chapters:</p>
+                        <template x-for="(ch, chi) in splitModal.chapters" :key="`sch-${chi}`">
+                          <label x-show="chi > 0"
+                            class="flex cursor-pointer items-center gap-2 rounded-ui-sm px-1.5 py-1 text-xs hover:bg-[var(--color-hover-fill)]">
+                            <input type="checkbox"
+                              :checked="splitModal.selectedChapterNums.includes(chi + 1)"
+                              @change="toggleSplitChapterSelection(chi + 1)"
+                              class="accent-[var(--color-accent)]" />
+                            <span class="ui-num shrink-0 font-mono text-[11px] text-ink-muted"
+                              x-text="Ch.formatChapterTime(ch.start_ms)"></span>
+                            <span class="min-w-0 flex-1 truncate text-ink-primary"
+                              x-text="ch.title || `Chapter ${chi + 1}`"></span>
+                          </label>
+                        </template>
+                      </div>
+                      <button type="button" @click="applySelectedChapterCuts()"
+                        :disabled="splitModal.selectedChapterNums.length === 0"
+                        class="ui-btn ui-btn-secondary w-full justify-center min-h-[34px] text-xs disabled:opacity-40">
+                        Apply Selected (<span x-text="splitModal.selectedChapterNums.length"></span>)
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Scan Scenes Toggle -->
+                  <button type="button" x-show="splitModal.hasVideo" @click="toggleSplitScanScenes()"
+                    :class="splitModal.scanOpen ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                    class="ui-btn min-h-[36px] px-3 text-xs">
+                    <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z"></path>
+                    </svg>
+                    <span>Scan Scenes</span>
+                  </button>
+
+                  <!-- Guardrail #1: Switch cleanly to separate By Size mode -->
+                  <button type="button" @click="switchSplitToSizeMode()"
+                    class="ui-btn ui-btn-secondary min-h-[36px] px-3 text-xs">
+                    <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z"></path>
+                    </svg>
+                    <span>By Size…</span>
+                  </button>
+
+                  <!-- Manual Timestamp Quick Add -->
+                  <form @submit.prevent="addManualSplitCut()" class="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
+                    <input type="text" x-model="splitModal.manualCutInput"
+                      placeholder="HH:MM:SS" aria-label="Cut timestamp"
+                      class="ui-input h-9 w-28 font-mono text-xs" />
+                    <button type="submit" class="ui-btn ui-btn-secondary min-h-[36px] px-2.5 text-xs">
+                      + Cut
+                    </button>
+                  </form>
+                </div>
+
+                <p x-show="splitModal.manualCutError" class="text-xs text-[var(--color-status-err)]"
+                  x-text="splitModal.manualCutError"></p>
+              </div>
+
+              <!-- 3-Frame Visual Peek Card (reuses Chapter Editor's /scene-frame preview) -->
+              <template x-if="splitModal.draftPeek">
+                <div class="space-y-3 rounded-ui-lg border border-accent bg-inset p-3.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="ui-status ui-status-warn">Inspect Cut Point</span>
+                      <input type="text" x-model="splitModal.draftPeek.timeText"
+                        @blur="commitSplitDraftPeekTime()" @keydown.enter.prevent="commitSplitDraftPeekTime()"
+                        aria-label="Draft cut timestamp"
+                        class="ui-input h-8 w-28 font-mono text-xs" />
+                      <span x-show="splitModal.draftPeek.loading" class="text-[11px] text-ink-muted">Loading frames…</span>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" @click="addCutAtDraftPeek()"
+                        class="ui-btn ui-btn-primary min-h-[34px] px-3 text-xs">
+                        Add Cut Here
+                      </button>
+                      <button type="button" @click="closeSplitDraftPeek()" aria-label="Close cut preview"
+                        class="ui-btn-icon text-ink-muted hover:text-ink-primary">
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div x-show="splitModal.hasVideo" class="grid grid-cols-3 gap-2">
+                    <template x-for="(frame, fi) in splitModal.draftPeek.frames" :key="`spf-${fi}-${frame.tsMs}`">
+                      <button type="button" @click="selectSplitDraftPeekFrame(fi)"
+                        :class="frame.isCenter ? 'border-accent ring-1 ring-accent' : 'border-subtle opacity-85 hover:opacity-100'"
+                        class="overflow-hidden rounded-ui-md border text-left">
+                        <div class="ui-chapter-aspect relative w-full overflow-hidden bg-surface">
+                          <img x-show="frame.url" :src="frame.url" :alt="`${frame.label} preview`"
+                            class="h-full w-full object-cover" />
+                          <span x-show="!frame.url"
+                            class="flex h-full w-full items-center justify-center text-[11px] font-mono text-ink-muted"
+                            x-text="frame.loading ? 'Loading…' : '—'"></span>
+                        </div>
+                        <div class="flex items-center justify-between bg-surface px-1.5 py-1 text-[11px] font-mono text-ink-secondary">
+                          <span x-text="frame.label"></span>
+                          <span class="ui-num" x-text="Ch.formatChapterTime(frame.tsMs)"></span>
+                        </div>
+                      </button>
+                    </template>
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-center gap-1.5">
+                    <template x-for="(step, si) in C.CHAPTERS.NUDGE_STEPS_SEC" :key="`spn-${step}`">
+                      <div class="inline-flex items-center gap-1.5">
+                        <span x-show="si === Math.floor(C.CHAPTERS.NUDGE_STEPS_SEC.length / 2)"
+                          aria-hidden="true"
+                          class="mx-0.5 hidden h-5 w-px border-l border-default sm:inline-block"></span>
+                        <button type="button" @click="nudgeSplitDraftPeek(step)"
+                          class="ui-btn ui-btn-secondary min-h-[34px] px-2.5 py-1 font-mono text-xs"
+                          x-text="step > 0 ? `+${step}s` : `${step}s`"></button>
+                      </div>
+                    </template>
+                  </div>
+                  <div class="hidden flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-subtle pt-2 text-[11px] text-ink-secondary sm:flex">
+                    <span class="inline-flex items-center gap-1">
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">←</kbd>
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">→</kbd>
+                      <span>±1s</span>
+                    </span>
+                    <span class="inline-flex items-center gap-1">
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">Shift</kbd>
+                      <span>+</span>
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">←</kbd>
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">→</kbd>
+                      <span>±5s</span>
+                    </span>
+                    <span class="inline-flex items-center gap-1">
+                      <kbd class="rounded-ui-sm border border-default bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">Enter</kbd>
+                      <span>Add Cut</span>
+                    </span>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Scan Scenes Contact Sheet (12 / 24 / 40) -->
+              <div x-show="splitModal.scanOpen" class="space-y-3 rounded-ui-lg border border-subtle bg-inset p-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Scan scenes density">
+                    <template x-for="preset in C.SCENE_PICKER.SCAN_DENSITY_PRESETS" :key="`spdens-${preset}`">
+                      <button type="button" @click="selectSplitScanDensity(preset)"
+                        :class="splitModal.scanDensity === preset ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                        class="ui-btn min-h-[34px] px-2.5 py-1 font-mono text-xs"
+                        x-text="preset === 12 ? 'Compact · 12' : preset === 24 ? 'Balanced · 24' : 'Detailed · 40'"></button>
+                    </template>
+                  </div>
+                  <div class="flex items-center gap-2 text-xs font-mono text-ink-muted">
+                    <span x-show="splitModal.scanTotalCount > 0" class="ui-num"
+                      x-text="`${splitModal.scanLoadedCount} / ${splitModal.scanTotalCount}`"></span>
+                    <button type="button" x-show="splitModal.scanLoading" @click="stopSplitScanScenesGrid()"
+                      class="ui-btn ui-btn-secondary min-h-[32px] px-2 text-xs text-[var(--color-status-warn)]">
+                      Stop
+                    </button>
+                    <button type="button"
+                      x-show="!splitModal.scanLoading && splitModal.scanTotalCount > 0 && splitModal.scanLoadedCount < splitModal.scanTotalCount"
+                      @click="loadSplitScanScenesGrid({ reset: false })"
+                      class="ui-btn ui-btn-secondary min-h-[32px] px-2.5 text-xs text-accent">
+                      Retry Missing
+                    </button>
+                  </div>
+                </div>
+
+                <div x-show="splitModal.scanSelectedTsList.length > 0"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-ui-md border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
+                  <span class="font-medium text-ink-primary"
+                    x-text="`${splitModal.scanSelectedTsList.length} cut ${splitModal.scanSelectedTsList.length === 1 ? 'point' : 'points'} selected`"></span>
+                  <button type="button" @click="addSelectedSplitScanCuts()"
+                    class="ui-btn ui-btn-primary min-h-[34px] px-3 text-xs">
+                    + Add Selected Cuts
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  <template x-for="tile in splitModal.scanTiles" :key="`spscan-${tile.tsMs}`">
+                    <div
+                      :class="splitModal.scanSelectedTsList.includes(tile.tsMs) ? 'border-accent ring-1 ring-accent' : 'border-subtle'"
+                      class="overflow-hidden rounded-ui-md border bg-surface">
+                      <button type="button" @click="fineTuneSplitScanTile(tile.tsMs)"
+                        class="ui-chapter-aspect relative block w-full overflow-hidden text-left">
+                        <img x-show="tile.url" :src="tile.url" :alt="`Scene at ${tile.timeText}`"
+                          class="h-full w-full object-cover" />
+                        <span x-show="!tile.url"
+                          class="flex h-full w-full items-center justify-center text-[11px] font-mono text-ink-muted"
+                          x-text="tile.loading ? 'Loading…' : '—'"></span>
+                      </button>
+                      <div class="flex items-center justify-between gap-1 px-2 py-1.5">
+                        <button type="button" @click="fineTuneSplitScanTile(tile.tsMs)"
+                          class="ui-num truncate font-mono text-[11px] text-ink-primary hover:text-accent"
+                          x-text="tile.timeText"></button>
+                        <button type="button" @click="toggleSplitScanTileSelection(tile.tsMs)"
+                          :aria-pressed="splitModal.scanSelectedTsList.includes(tile.tsMs) ? 'true' : 'false'"
+                          class="rounded-ui-sm border border-subtle px-2 py-0.5 text-xs font-medium"
+                          :class="splitModal.scanSelectedTsList.includes(tile.tsMs) ? 'border-accent bg-accent text-[var(--color-accent-fg)]' : 'bg-inset text-ink-secondary'"
+                          x-text="splitModal.scanSelectedTsList.includes(tile.tsMs) ? '✓' : '+'"></button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Checkable Output Segments List -->
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                    Segments
+                    <span x-show="splitModal.segments.length > 0" class="font-mono normal-case text-ink-muted"
+                      x-text="`(${splitKeptCount()} of ${splitModal.segments.length} kept)`"></span>
+                  </h3>
+                  <span class="text-[11px] text-ink-muted">Uncheck a segment to trim it out</span>
+                </div>
+
+                <div x-show="splitModal.segments.length === 0"
+                  class="rounded-ui-md border border-dashed border-default bg-inset px-4 py-6 text-center text-xs text-ink-muted">
+                  Add at least one cut on the timeline, import cuts from Chapters, or switch to By Size.
+                </div>
+
+                <div x-show="splitModal.segments.length > 0" class="space-y-2">
+                  <template x-for="(seg, si) in splitModal.segments" :key="`seg-${si}-${seg.start_ms}`">
+                    <div :class="seg.keep ? 'border-default bg-surface' : 'border-subtle bg-inset opacity-65'"
+                      class="flex flex-col gap-2 rounded-ui-md border p-3 sm:flex-row sm:items-center">
+                      <div class="flex min-w-0 items-center gap-2.5">
+                        <input type="checkbox" :checked="seg.keep" @change="toggleSplitSegmentKeep(si)"
+                          :aria-label="`Keep segment ${si + 1}`"
+                          class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-accent)]" />
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+                            <span class="font-semibold text-ink-primary" x-text="`Part ${si + 1}`"></span>
+                            <span class="text-ink-secondary"
+                              x-text="`${Ch.formatChapterTime(seg.start_ms)} → ${seg.end_ms === null ? (splitModal.durationMs > 0 ? Ch.formatChapterTime(splitModal.durationMs) : 'End') : Ch.formatChapterTime(seg.end_ms)}`"></span>
+                            <span class="ui-tag text-[11px]"
+                              x-text="SJ.formatSegmentDurationLabel(seg.start_ms, seg.end_ms, splitModal.durationMs)"></span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                        <input type="text" x-model="seg.filename" :disabled="!seg.keep || (splitShowMergeToggle() && splitModal.mergeKeptSegments)"
+                          @input="seg.customName = true; scheduleSplitPreview()"
+                          :aria-label="`Output filename for segment ${si + 1}`"
+                          class="ui-input h-9 min-w-0 flex-1 font-mono text-xs disabled:opacity-50" />
+                        <button type="button" x-show="splitModal.hasVideo && seg.start_ms > 0"
+                          @click="openSplitDraftPeek(seg.start_ms)" title="Inspect cut frame" aria-label="Inspect cut frame"
+                          class="ui-btn-icon shrink-0 border border-subtle text-ink-secondary hover:text-accent">
+                          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"></path>
+                          </svg>
+                        </button>
+                        <button type="button" x-show="seg.start_ms > 0"
+                          @click="removeSplitCut(seg.start_ms)" title="Remove cut before this segment" aria-label="Remove cut"
+                          class="ui-btn-icon shrink-0 border border-subtle text-ink-muted hover:text-[var(--color-status-err)]">
+                          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- Merge Kept Segments Toggle (when trimming out middle/edges) -->
+                <div x-show="splitShowMergeToggle()"
+                  class="space-y-2 rounded-ui-md border border-accent/35 bg-accent/10 p-3">
+                  <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-primary">
+                    <input type="checkbox" x-model="splitModal.mergeKeptSegments" @change="scheduleSplitPreview()"
+                      class="h-4 w-4 accent-[var(--color-accent)]" />
+                    <span>Merge kept segments into 1 continuous MKV file</span>
+                  </label>
+                  <div x-show="splitModal.mergeKeptSegments" class="flex flex-col gap-1 sm:flex-row sm:items-center">
+                    <span class="shrink-0 text-xs text-ink-secondary">Merged filename:</span>
+                    <input type="text" x-model="splitModal.mergedOutputFilename" @input="scheduleSplitPreview()"
+                      aria-label="Merged output filename"
+                      class="ui-input h-9 min-w-0 flex-1 font-mono text-xs" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ========================================================= -->
+            <!-- MODE B (Guardrail #1): SEPARATE BY SIZE SPLIT UI          -->
+            <!-- ========================================================= -->
+            <div x-show="splitModal.mode === C.SPLIT_JOIN.MODE_SIZE" class="space-y-4">
+              <div class="space-y-3.5 rounded-ui-lg border border-default bg-inset p-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-semibold text-ink-primary">Split by Maximum File Size</h3>
+                    <p class="mt-0.5 text-xs text-ink-muted">
+                      Splits dynamically on VBR keyframe boundaries into sequential parts without re-encoding.
+                    </p>
+                  </div>
+                  <button type="button" @click="switchSplitToTimelineMode()"
+                    class="ui-btn ui-btn-secondary min-h-[36px] px-3 text-xs">
+                    Switch to Timeline Cuts
+                  </button>
+                </div>
+
+                <div class="space-y-2">
+                  <span class="block text-xs font-medium text-ink-secondary">Target max size per part (MB)</span>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <template x-for="presetMb in C.SPLIT_JOIN.SIZE_PRESETS_MB" :key="`sz-${presetMb}`">
+                      <button type="button" @click="splitModal.maxSizeMb = presetMb; scheduleSplitPreview()"
+                        :class="Number(splitModal.maxSizeMb) === presetMb ? 'ui-btn-primary' : 'ui-btn-secondary'"
+                        class="ui-btn min-h-[36px] px-3 font-mono text-xs"
+                        x-text="presetMb >= 1024 ? `${Math.round(presetMb / 1024)} GB (${presetMb} MB)` : `${presetMb} MB`"></button>
+                    </template>
+                    <input type="number" x-model.number="splitModal.maxSizeMb"
+                      :min="C.SPLIT_JOIN.MIN_SIZE_MB" :max="C.SPLIT_JOIN.MAX_SIZE_MB" step="10"
+                      @input="scheduleSplitPreview()" aria-label="Custom max size in megabytes"
+                      class="ui-input h-9 w-32 font-mono text-xs" />
+                  </div>
+                </div>
+
+                <div class="space-y-1.5">
+                  <label class="block text-xs font-medium text-ink-secondary" for="split-size-base-name">
+                    Sequential filename prefix
+                  </label>
+                  <input id="split-size-base-name" type="text" x-model="splitModal.sizeBaseFilename"
+                    @input="scheduleSplitPreview()"
+                    class="ui-input h-10 w-full font-mono text-xs" />
+                  <p class="text-[11px] font-mono text-ink-muted"
+                    x-text="`Outputs: ${SJ.sanitizeFilenameStem(splitModal.sizeBaseFilename || splitModal.baseStem)} - Part 01.mkv, Part 02.mkv…`"></p>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-ui-md border border-subtle bg-surface px-3 py-2 text-xs">
+                  <span class="text-ink-secondary">Estimated output parts</span>
+                  <span class="font-mono font-semibold text-ink-primary"
+                    x-text="splitEstimatedSizeParts() > 0 ? `~${splitEstimatedSizeParts()} ${splitEstimatedSizeParts() === 1 ? 'part' : 'parts'}` : 'Enter a valid size (>= 10 MB)'"></span>
+                </div>
+
+                <div x-show="splitSizeExceedsFile()"
+                  class="rounded-ui-md border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3 py-2 text-xs text-[var(--color-status-warn)]">
+                  Source file (<span class="font-mono" x-text="Fmt.formatBytes(splitModal.sizeBytes)"></span>) is already smaller than <span class="font-mono" x-text="`${splitModal.maxSizeMb} MB`"></span> — this will create 1 full copy. Choose a smaller target size to split into multiple parts.
+                </div>
+              </div>
+            </div>
+
+            <!-- Shared Output Destination & Safety Controls -->
+            <div class="space-y-3 rounded-ui-lg border border-subtle bg-inset p-3.5">
+              <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <span class="block text-xs font-medium text-ink-secondary">Destination Folder</span>
+                  <p class="truncate font-mono text-xs text-ink-primary" x-text="splitModal.destinationFolder || '/'"></p>
+                </div>
+                <button type="button" @click="openSplitDestinationFolderPicker()"
+                  class="ui-btn ui-btn-secondary min-h-[36px] shrink-0 px-3 text-xs">
+                  Choose Folder…
+                </button>
+              </div>
+
+              <label class="flex cursor-pointer items-start gap-2.5 border-t border-subtle pt-3 text-xs">
+                <input type="checkbox" x-model="splitModal.deleteOriginal" @change="scheduleSplitPreview()"
+                  class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+                <span class="min-w-0">
+                  <span class="font-medium text-ink-primary">Delete original file after split succeeds</span>
+                  <span class="block text-[11px] text-ink-muted">Original is only deleted after all split outputs are verified and committed.</span>
+                </span>
+              </label>
+
+              <p class="text-[11px] text-ink-muted">
+                Lossless container split — video and audio are stream-copied without re-encoding; cut points snap to the nearest video keyframe.
+              </p>
+            </div>
+
+            <!-- Live Preview Warnings & Collapsible CLI Preview -->
+            <div x-show="splitModal.previewError"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+              x-text="splitModal.previewError"></div>
+
+            <template x-if="splitModal.preview">
+              <div class="space-y-2.5">
+                <div x-show="splitModal.preview.collisions && splitModal.preview.collisions.length > 0"
+                  class="flex flex-wrap items-start justify-between gap-2 rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]">
+                  <div class="min-w-0 flex-1">
+                    <p class="font-semibold">Filename collision detected — rename conflicting outputs before splitting:</p>
+                    <p class="mt-1 font-mono break-words" x-text="splitModal.preview.collisions.join(', ')"></p>
+                  </div>
+                  <button type="button" @click="autoRenameSplitCollisions()"
+                    class="ui-btn ui-btn-secondary min-h-[34px] shrink-0 px-2.5 text-xs">
+                    Auto-Rename
+                  </button>
+                </div>
+
+                <div x-show="splitModal.preview.disk_space_ok === false"
+                  class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+                  x-text="splitModal.preview.disk_space_warning || 'Insufficient free disk space at destination.'"></div>
+
+                <div class="rounded-ui-md border border-subtle bg-inset">
+                  <div class="flex items-center justify-between gap-2 px-3 py-2">
+                    <button type="button" @click="splitModal.cliOpen = !splitModal.cliOpen"
+                      class="flex min-w-0 items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink-primary">
+                      <span x-text="splitModal.cliOpen ? '▾' : '▸'"></span>
+                      <span>Inspect CLI Command</span>
+                      <span x-show="splitModal.previewLoading" class="text-[11px] text-ink-muted">(updating…)</span>
+                    </button>
+                    <button type="button" @click="copySplitCliCommand()"
+                      class="ui-btn ui-btn-secondary min-h-[30px] px-2.5 text-[11px]">
+                      Copy
+                    </button>
+                  </div>
+                  <pre x-show="splitModal.cliOpen"
+                    class="max-h-36 overflow-auto border-t border-subtle bg-surface px-3 py-2 font-mono text-[11px] text-ink-secondary whitespace-pre-wrap break-all"
+                    x-text="splitModal.preview.command"></pre>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Pinned Footer -->
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-subtle bg-surface px-4 py-3.5 pb-safe-modal sm:px-6">
+            <span class="text-xs text-ink-muted"
+              x-text="splitModal.preview ? `${splitModal.preview.planned_outputs.length} planned output${splitModal.preview.planned_outputs.length === 1 ? '' : 's'}` : 'Configure cuts or size to preview'"></span>
+            <div class="ml-auto flex items-center gap-2">
+              <button type="button" @click="closeSplitModal()" :disabled="splitModal.submitting"
+                class="ui-btn ui-btn-secondary min-h-[44px] px-4">
+                Cancel
+              </button>
+              <button type="button" @click="submitSplitJob()" :disabled="!splitCanSubmit()"
+                class="ui-btn ui-btn-primary min-h-[44px] px-5 disabled:opacity-40 disabled:cursor-not-allowed">
+                <span x-text="splitSubmitLabel()"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- JOIN / APPEND SHEET (Ordered Parts + Strict Compatibility Preflight)-->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="joinModal !== null"
+      class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-labelledby="join-modal-title">
+      <div x-show="joinModal !== null" x-transition.opacity @click="if (!joinModal || !joinModal.submitting) closeJoinModal()"
+        class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+
+      <template x-if="joinModal">
+        <div x-show="joinModal !== null" x-transition
+          class="ui-sheet relative z-10 flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-4 py-3.5 sm:px-6">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 id="join-modal-title" class="text-base font-semibold text-ink-primary">Join / Append Files</h2>
+                <span class="ui-tag font-mono text-[11px]"
+                  x-text="`${joinModal.parts.length} parts`"></span>
+              </div>
+              <p class="mt-0.5 text-xs text-ink-muted">
+                Appends parts sequentially in order without re-encoding (<span class="font-mono"
+                  x-text="Fmt.formatDurationUs(joinTotalDurationUs())"></span> · <span class="font-mono"
+                  x-text="Fmt.formatBytes(joinTotalSizeBytes())"></span>).
+              </p>
+            </div>
+            <button type="button" @click="closeJoinModal()" :disabled="joinModal.submitting"
+              aria-label="Close join sheet"
+              class="ui-btn-icon shrink-0 text-ink-muted hover:text-ink-primary disabled:opacity-40">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z">
+                </path>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Scrollable Body -->
+          <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+            <!-- Error Banner -->
+            <div x-show="joinModal.error || joinModal.previewError"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)] break-words"
+              x-text="joinModal.error || joinModal.previewError"></div>
+
+            <!-- Strict Compatibility Preflight Banner (Guardrail #3) -->
+            <div x-show="joinModal.previewLoading && !joinModal.preview"
+              class="rounded-ui-md border border-subtle bg-inset px-3.5 py-2.5 text-xs text-ink-muted">
+              Checking video, HDR, and audio track compatibility across parts…
+            </div>
+
+            <template x-if="joinModal.preview">
+              <div
+                :class="joinModal.preview.status === C.SPLIT_JOIN.COMPAT_INCOMPATIBLE
+                  ? 'border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] text-[var(--color-status-err)]'
+                  : joinModal.preview.status === C.SPLIT_JOIN.COMPAT_WARNING
+                    ? 'border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] text-[var(--color-status-warn)]'
+                    : 'border-[var(--color-status-ok-border)] bg-[var(--color-status-ok-bg)] text-[var(--color-status-ok)]'"
+                class="space-y-1.5 rounded-ui-md border px-3.5 py-2.5 text-xs">
+                <p class="font-semibold"
+                  x-text="joinModal.preview.status === C.SPLIT_JOIN.COMPAT_INCOMPATIBLE
+                    ? 'Incompatible streams — cannot append losslessly'
+                    : joinModal.preview.status === C.SPLIT_JOIN.COMPAT_WARNING
+                      ? 'Compatible with minor differences'
+                      : 'All video & audio streams match — ready to append losslessly'"></p>
+                <template x-if="joinModal.preview.issues && joinModal.preview.issues.length > 0">
+                  <ul class="list-disc space-y-1 pl-4 text-xs">
+                    <template x-for="(issue, ii) in joinModal.preview.issues" :key="`ji-${ii}`">
+                      <li class="break-words" x-text="issue.message"></li>
+                    </template>
+                  </ul>
+                </template>
+              </div>
+            </template>
+
+            <!-- Ordered Parts List (Drag-and-Drop + Quick Sort + Rich Per-Part Stream Badges) -->
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wide text-ink-secondary">Append Order</h3>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" @click="sortJoinPartsNatural()"
+                    class="ui-btn ui-btn-secondary min-h-[30px] px-2 text-[11px]">
+                    A→Z
+                  </button>
+                  <button type="button" @click="reverseJoinParts()"
+                    class="ui-btn ui-btn-secondary min-h-[30px] px-2 text-[11px]">
+                    Reverse
+                  </button>
+                  <span class="hidden text-[11px] text-ink-muted sm:inline">Drag or use arrows</span>
+                </div>
+              </div>
+              <div class="space-y-2">
+                <template x-for="(part, pi) in joinModal.parts" :key="`jp-${part.id}`">
+                  <div draggable="true"
+                    @dragstart="onJoinPartDragStart(pi, $event)"
+                    @dragover="onJoinPartDragOver(pi, $event)"
+                    @drop="onJoinPartDrop(pi, $event)"
+                    @dragend="onJoinPartDragEnd()"
+                    :class="[
+                      joinPartHasError(pi)
+                        ? 'border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)]'
+                        : 'border-default bg-surface',
+                      joinModal.dragOverIndex === pi && joinModal.dragIndex !== null && joinModal.dragIndex !== pi
+                        ? 'ring-2 ring-accent'
+                        : '',
+                      joinModal.dragIndex === pi ? 'opacity-60' : ''
+                    ]"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-ui-md border px-3 py-2.5 transition">
+                    <div class="flex min-w-0 flex-1 items-center gap-2">
+                      <span title="Drag to reorder" aria-hidden="true"
+                        class="shrink-0 cursor-grab text-ink-muted hover:text-ink-primary active:cursor-grabbing">
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"></path>
+                        </svg>
+                      </span>
+                      <span class="ui-tag shrink-0 font-mono text-xs font-semibold" x-text="`#${pi + 1}`"></span>
+                      <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <p class="truncate font-mono text-xs font-medium text-ink-primary" :title="part.filename"
+                            x-text="part.filename"></p>
+                          <span x-show="joinPartHasError(pi)" class="ui-status ui-status-err text-[11px]">Incompatible</span>
+                        </div>
+                        <div class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-ink-muted">
+                          <span x-show="part.video_codec" class="ui-tag text-[11px]" x-text="part.video_codec"></span>
+                          <span x-show="part.resolution" class="ui-tag text-[11px]" x-text="part.resolution"></span>
+                          <span x-show="joinPartPreviewInfo(part.id) && joinPartPreviewInfo(part.id).video_bit_depth"
+                            class="ui-tag text-[11px]"
+                            x-text="joinPartPreviewInfo(part.id) && joinPartPreviewInfo(part.id).video_bit_depth ? `${joinPartPreviewInfo(part.id).video_bit_depth}-bit` : ''"></span>
+                          <span x-show="joinPartPreviewInfo(part.id) && joinPartPreviewInfo(part.id).video_dynamic_range && joinPartPreviewInfo(part.id).video_dynamic_range !== 'SDR'"
+                            class="ui-status ui-status-warn text-[11px]"
+                            x-text="joinPartPreviewInfo(part.id) ? joinPartPreviewInfo(part.id).video_dynamic_range : ''"></span>
+                          <span x-show="joinPartPreviewInfo(part.id) && joinPartPreviewInfo(part.id).audio_summary"
+                            class="ui-tag text-[11px]"
+                            x-text="joinPartPreviewInfo(part.id) ? joinPartPreviewInfo(part.id).audio_summary : ''"></span>
+                          <span x-show="joinPartPreviewInfo(part.id) && joinPartPreviewInfo(part.id).subtitle_count > 0"
+                            class="ui-tag text-[11px]"
+                            x-text="joinPartPreviewInfo(part.id) ? `${joinPartPreviewInfo(part.id).subtitle_count} sub` : ''"></span>
+                          <span x-text="Fmt.formatDurationUs(part.duration_us)"></span>
+                          <span x-text="Fmt.formatBytes(part.size_bytes)"></span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1">
+                      <button type="button" @click="moveJoinPart(pi, -1)" :disabled="pi === 0"
+                        title="Move up" aria-label="Move part up"
+                        class="ui-btn-icon border border-subtle text-ink-secondary disabled:opacity-30">
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z"></path>
+                        </svg>
+                      </button>
+                      <button type="button" @click="moveJoinPart(pi, 1)" :disabled="pi === joinModal.parts.length - 1"
+                        title="Move down" aria-label="Move part down"
+                        class="ui-btn-icon border border-subtle text-ink-secondary disabled:opacity-30">
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
+                        </svg>
+                      </button>
+                      <button type="button" @click="removeJoinPart(pi)"
+                        :disabled="joinModal.parts.length <= C.SPLIT_JOIN.JOIN_MIN_FILES"
+                        title="Remove part" aria-label="Remove part"
+                        class="ui-btn-icon border border-subtle text-ink-muted hover:text-[var(--color-status-err)] disabled:opacity-30">
+                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Output Settings & Options -->
+            <div class="space-y-3 rounded-ui-lg border border-subtle bg-inset p-3.5">
+              <div class="space-y-1.5">
+                <label class="block text-xs font-medium text-ink-secondary" for="join-output-filename">
+                  Output Filename (.mkv)
+                </label>
+                <input id="join-output-filename" type="text" x-model="joinModal.outputFilename"
+                  @input="scheduleJoinPreview()" class="ui-input h-10 w-full font-mono text-xs" />
+              </div>
+
+              <div class="flex flex-col gap-2 border-t border-subtle pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <span class="block text-xs font-medium text-ink-secondary">Destination Folder</span>
+                  <p class="truncate font-mono text-xs text-ink-primary" x-text="joinModal.destinationFolder || '/'"></p>
+                </div>
+                <button type="button" @click="openJoinDestinationFolderPicker()"
+                  class="ui-btn ui-btn-secondary min-h-[36px] shrink-0 px-3 text-xs">
+                  Choose Folder…
+                </button>
+              </div>
+
+              <div class="space-y-2 border-t border-subtle pt-3">
+                <label class="flex cursor-pointer items-center gap-2.5 text-xs">
+                  <input type="checkbox" x-model="joinModal.generateBoundaryChapters" @change="scheduleJoinPreview()"
+                    class="h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+                  <span class="text-ink-primary">Add chapter markers at each join point (<code class="font-mono text-[11px]">--generate-chapters when-appending</code>)</span>
+                </label>
+
+                <label class="flex cursor-pointer items-start gap-2.5 text-xs">
+                  <input type="checkbox" x-model="joinModal.deleteOriginals" @change="scheduleJoinPreview()"
+                    class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+                  <span class="min-w-0">
+                    <span class="font-medium text-ink-primary">Delete original part files after join succeeds</span>
+                    <span class="block text-[11px] text-ink-muted">Original parts are removed only after the joined MKV is verified and saved.</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Collision / Disk Space / CLI Command Preview -->
+            <template x-if="joinModal.preview">
+              <div class="space-y-2.5">
+                <div x-show="joinModal.preview.collision_exists"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]">
+                  <span class="min-w-0 flex-1 break-words">
+                    Output file <span class="font-mono" x-text="joinModal.preview.output_rel_filepath"></span> already exists — choose a different filename or folder.
+                  </span>
+                  <button type="button" @click="autoRenameJoinCollision()"
+                    class="ui-btn ui-btn-secondary min-h-[34px] shrink-0 px-2.5 text-xs">
+                    Auto-Rename
+                  </button>
+                </div>
+
+                <div x-show="joinModal.preview.disk_space_ok === false"
+                  class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+                  x-text="joinModal.preview.disk_space_warning || 'Insufficient free disk space at destination.'"></div>
+
+                <div class="rounded-ui-md border border-subtle bg-inset">
+                  <div class="flex items-center justify-between gap-2 px-3 py-2">
+                    <button type="button" @click="joinModal.cliOpen = !joinModal.cliOpen"
+                      class="flex min-w-0 items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink-primary">
+                      <span x-text="joinModal.cliOpen ? '▾' : '▸'"></span>
+                      <span>Inspect CLI Command</span>
+                      <span x-show="joinModal.previewLoading" class="text-[11px] text-ink-muted">(updating…)</span>
+                    </button>
+                    <button type="button" @click="copyJoinCliCommand()"
+                      class="ui-btn ui-btn-secondary min-h-[30px] px-2.5 text-[11px]">
+                      Copy
+                    </button>
+                  </div>
+                  <pre x-show="joinModal.cliOpen"
+                    class="max-h-36 overflow-auto border-t border-subtle bg-surface px-3 py-2 font-mono text-[11px] text-ink-secondary whitespace-pre-wrap break-all"
+                    x-text="joinModal.preview.command"></pre>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Pinned Footer -->
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-subtle bg-surface px-4 py-3.5 pb-safe-modal sm:px-6">
+            <span class="font-mono text-xs text-ink-muted"
+              x-text="joinModal.preview ? joinModal.preview.output_rel_filepath : ''"></span>
+            <div class="ml-auto flex items-center gap-2">
+              <button type="button" @click="closeJoinModal()" :disabled="joinModal.submitting"
+                class="ui-btn ui-btn-secondary min-h-[44px] px-4">
+                Cancel
+              </button>
+              <button type="button" @click="submitJoinJob()" :disabled="!joinCanSubmit()"
+                class="ui-btn ui-btn-primary min-h-[44px] px-5 disabled:opacity-40 disabled:cursor-not-allowed">
+                <span x-text="joinModal.submitting ? 'Queueing…' : 'Join Files'"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- SPLIT / JOIN DELETE-ORIGINAL CONFIRMATION MODAL (role="alertdialog")-->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="splitJoinConfirmModal !== null" role="alertdialog" aria-modal="true"
+      aria-labelledby="split-join-confirm-title"
+      class="fixed inset-0 z-[60] flex items-end justify-center p-0 sm:items-center sm:p-4 bg-black/80 backdrop-blur-sm">
+      <div class="fixed inset-0" @click="closeSplitJoinConfirmModal()" aria-hidden="true"></div>
+      <template x-if="splitJoinConfirmModal">
+        <div class="ui-sheet relative z-10 w-full max-w-md border-[var(--color-status-err-border)]">
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h2 id="split-join-confirm-title" class="ui-section-title text-base text-[var(--color-status-err)]"
+                x-text="splitJoinConfirmModal.title"></h2>
+            </div>
+            <button type="button" @click="closeSplitJoinConfirmModal()" aria-label="Close confirmation modal"
+              class="ui-btn-icon shrink-0 text-ink-muted hover:text-ink-primary">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+              </svg>
+            </button>
+          </div>
+          <div class="px-5 py-4 text-sm text-ink-secondary sm:px-6">
+            <p class="break-words" x-text="splitJoinConfirmModal.message"></p>
+          </div>
+          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeSplitJoinConfirmModal()"
+              class="ui-btn ui-btn-secondary min-h-[44px] px-4">
+              Cancel
+            </button>
+            <button type="button" @click="confirmSplitJoinDelete()"
+              class="ui-btn ui-btn-danger min-h-[44px] px-5"
+              x-text="splitJoinConfirmModal.confirmLabel"></button>
           </div>
         </div>
       </template>

@@ -189,18 +189,24 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.1" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.18" in html
-        assert "/static/js/api.js?v=0.1.0-p19.14" in html
+        assert "/static/css/app.css?v=0.1.0-p19.4" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.20" in html
+        assert "/static/js/api.js?v=0.1.0-p19.15" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
-        assert "/static/js/chapters_controller.js?v=0.1.0-p19.9" in html
+        assert "/static/js/chapters_controller.js?v=0.1.0-p19.10" in html
+        assert "/static/js/split_join_engine.js?v=0.1.0-p19.2" in html
+        assert "/static/js/split_join_controller.js?v=0.1.0-p19.5" in html
         assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.20" in html
+        assert "/static/js/app.js?v=0.1.0-p19.23" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
+        assert html.index(
+            "/static/js/split_join_engine.js") < html.index("/static/js/split_join_controller.js")
+        assert html.index(
+            "/static/js/split_join_controller.js") < html.index("/static/js/app.js")
         assert html.index(
             "/static/js/job_lanes.js") < html.index("/static/js/app.js")
         assert html.index(
@@ -657,3 +663,59 @@ class TestIndexHtmlStructure:
         assert ':disabled="chaptersModal.pasteBusy || !chapterPasteHasText()"' in html
         assert "Apply Changes" in html
         assert "Import Chapters" in html
+
+    def test_split_and_join_sheets_landmarks_and_guardrails(self) -> None:
+        """Split / Trim and Join / Append modals obey z-index layering, separate By Size UI, and strict compatibility UI."""
+        html = _read_index_html()
+
+        # Entry points: context menu, bulk selection menu, File Info footer
+        assert "runContextMenuAction('split')" in html
+        assert "openSplitModal(singleSelectedFile)" in html
+        assert "openJoinModal(selectedFileIds)" in html
+        assert "openSplitModal(target)" in html
+
+        # Stacking above Editor (z-50) and proper ARIA dialog semantics
+        for marker in ('x-show="splitModal !== null"', 'x-show="joinModal !== null"'):
+            idx = html.index(marker)
+            snippet = html[idx : idx + 240]
+            assert "z-50" in snippet
+            assert 'role="dialog"' in snippet
+
+        # Guardrail #1: Completely separate By Size mode UI vs Timeline Cuts mode UI
+        assert 'x-show="splitModal.mode === C.SPLIT_JOIN.MODE_TIMELINE"' in html
+        assert 'x-show="splitModal.mode === C.SPLIT_JOIN.MODE_SIZE"' in html
+        assert "switchSplitToSizeMode()" in html
+        assert "switchSplitToTimelineMode()" in html
+        assert "onSplitTimelineClick($event)" in html
+        assert '@click.stop="onSplitScissorTap(cutMs)"' in html
+        assert "toggleSplitScanScenes()" in html
+        assert "applySplitAllChapters()" in html
+        assert "submitSplitJob()" in html
+
+        # Guardrail #3: Strict Join compatibility banner + blocking CTA
+        assert "joinModal.preview.status === C.SPLIT_JOIN.COMPAT_INCOMPATIBLE" in html
+        assert "Incompatible streams — cannot append losslessly" in html
+        assert "joinModal.preview.output_rel_filepath" in html
+        assert ':disabled="!joinCanSubmit()"' in html
+        assert "submitJoinJob()" in html
+        assert "copySplitCliCommand()" in html
+        assert "copyJoinCliCommand()" in html
+
+        # UX upgrades + app-styled delete confirmation modal
+        assert "openSplitModal(editorFile)" in html
+        assert "handleSplitKeydown($event)" in html
+        assert "onSplitTimelineMove($event)" in html
+        assert "clearAllSplitCuts()" in html
+        assert "splitSizeExceedsFile()" in html
+        assert "splitSubmitLabel()" in html
+        assert "autoRenameSplitCollisions()" in html
+        assert "autoRenameJoinCollision()" in html
+        assert "sortJoinPartsNatural()" in html
+        assert "reverseJoinParts()" in html
+        assert "onJoinPartDrop(pi, $event)" in html
+        assert "joinPartHasError(pi)" in html
+        assert "joinPartPreviewInfo(part.id)" in html
+        confirm_idx = html.index('x-show="splitJoinConfirmModal !== null"')
+        confirm_snippet = html[confirm_idx : confirm_idx + 280]
+        assert 'role="alertdialog"' in confirm_snippet
+        assert "z-[60]" in confirm_snippet

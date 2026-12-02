@@ -166,6 +166,47 @@ def summarize_job_changes(
             )
         ]
 
+    if op == AppConstants.JOB_OP_SPLIT:
+        scfg = raw.get("split_config") if isinstance(raw.get("split_config"), dict) else {}
+        mode = str(scfg.get("mode") or AppConstants.SPLIT_MODE_TIMELINE)
+        dest = str(scfg.get("destination_folder") or "/")
+        items: list[JobChangeItem] = []
+        if mode == AppConstants.SPLIT_MODE_SIZE:
+            size_mb = scfg.get("max_size_mb")
+            items.append(
+                JobChangeItem(kind="changed", label=f"Split by size ({size_mb} MB)")
+            )
+        else:
+            segs = scfg.get("segments") if isinstance(scfg.get("segments"), list) else []
+            kept = [s for s in segs if isinstance(s, dict) and s.get("keep")]
+            if bool(scfg.get("merge_kept_segments")) and len(kept) >= 2:
+                items.append(
+                    JobChangeItem(kind="changed", label=f"Trim & merge {len(kept)} segments")
+                )
+            elif len(kept) == 1 and len(segs) > 1:
+                items.append(JobChangeItem(kind="changed", label="Trimmed to 1 segment"))
+            else:
+                items.append(JobChangeItem(kind="changed", label=f"Split into {len(kept) or len(segs)} parts"))
+        items.append(JobChangeItem(kind="output", label=f"Output → {dest}"))
+        if bool(scfg.get("delete_original")):
+            items.append(JobChangeItem(kind="removed", label="Original deleted"))
+        return AppConstants.JOB_OP_SPLIT, items
+
+    if op == AppConstants.JOB_OP_JOIN:
+        jcfg = raw.get("join_config") if isinstance(raw.get("join_config"), dict) else {}
+        parts = jcfg.get("part_filepaths") if isinstance(jcfg.get("part_filepaths"), list) else []
+        out_name = _basename(output_filepath) or str(jcfg.get("output_filename") or "").strip()
+        items = [
+            JobChangeItem(kind="added", label=f"Joined {len(parts)} parts"),
+        ]
+        if bool(jcfg.get("generate_boundary_chapters")):
+            items.append(JobChangeItem(kind="changed", label="+ Boundary chapters"))
+        if out_name:
+            items.append(JobChangeItem(kind="output", label=f"Output → {out_name}"))
+        if bool(jcfg.get("delete_originals")):
+            items.append(JobChangeItem(kind="removed", label="Originals deleted"))
+        return AppConstants.JOB_OP_JOIN, items
+
     changes: list[JobChangeItem] = []
 
     # 1. Stage 1 Added Audio & optional dropped source audio

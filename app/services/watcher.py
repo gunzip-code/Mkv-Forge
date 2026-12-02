@@ -25,6 +25,7 @@ from app.services.user_settings import UserSettingsService
 from app.utils.paths import (
     PathSafetyError,
     extract_folder,
+    is_mkvforge_staging_path,
     is_supported_media_file,
     safe_resolve_path,
     to_relative_storage_path,
@@ -54,6 +55,8 @@ def should_watch_fs_event(change: Change, raw_path: str) -> bool:
     """
     if not raw_path or not raw_path.strip():
         return False
+    if is_mkvforge_staging_path(raw_path):
+        return False
     path = Path(raw_path)
     name = path.name
     if not name or name.startswith("."):
@@ -74,7 +77,7 @@ def should_watch_fs_event(change: Change, raw_path: str) -> bool:
 def is_temp_or_partial_rel_path(rel_filepath: str) -> bool:
     """Return True if `rel_filepath` is hidden, an MKV Forge temp artifact, or a partial download."""
     cleaned = str(rel_filepath or "").strip().replace("\\", "/")
-    if not cleaned:
+    if not cleaned or is_mkvforge_staging_path(cleaned):
         return True
     name = PurePosixPath(cleaned).name
     if not name or name.startswith("."):
@@ -143,6 +146,37 @@ def _extract_job_target_paths(
                 owned.add(
                     f"{parent_prefix}{posix_src.stem}{AppConstants.KEEP_BOTH_INFIX}{AppConstants.EXT_MKV}"
                 )
+
+        # Split job planned outputs (prevents watcher race during commit/probe)
+        split_cfg = parsed.get("split_config")
+        if isinstance(split_cfg, dict):
+            dest_raw = str(split_cfg.get("destination_folder") or "/").strip().strip("/")
+            dest_prefix = f"{dest_raw}/" if dest_raw else ""
+            if bool(split_cfg.get("merge_kept_segments")) and split_cfg.get("merged_output_filename"):
+                merged_rel = _normalize_rel_posix(f"{dest_prefix}{split_cfg['merged_output_filename']}")
+                if merged_rel:
+                    owned.add(merged_rel)
+            elif isinstance(split_cfg.get("segments"), list):
+                for seg in split_cfg["segments"]:
+                    if isinstance(seg, dict) and seg.get("keep") and seg.get("filename"):
+                        seg_rel = _normalize_rel_posix(f"{dest_prefix}{seg['filename']}")
+                        if seg_rel:
+                            owned.add(seg_rel)
+
+        # Join job input parts (Part #2..#N) and planned output
+        join_cfg = parsed.get("join_config")
+        if isinstance(join_cfg, dict):
+            if isinstance(join_cfg.get("part_filepaths"), list):
+                for part in join_cfg["part_filepaths"]:
+                    part_rel = _normalize_rel_posix(part)
+                    if part_rel:
+                        owned.add(part_rel)
+            if join_cfg.get("output_filename"):
+                jdest_raw = str(join_cfg.get("destination_folder") or "/").strip().strip("/")
+                jdest_prefix = f"{jdest_raw}/" if jdest_raw else ""
+                jout_rel = _normalize_rel_posix(f"{jdest_prefix}{join_cfg['output_filename']}")
+                if jout_rel:
+                    owned.add(jout_rel)
     return owned
 
 
@@ -329,7 +363,9 @@ class LibraryWatcher:
             self._scanner.start_scan(full=False)
 
     def _is_ignored_hidden_or_internal(self, path: Path) -> bool:
-        """Return True for dot-hidden names or MKV Forge internal temp files."""
+        """Return True for dot-hidden names or MKV Forge internal temp/staging files."""
+        if is_mkvforge_staging_path(path):
+            return True
         name = path.name
         if not name or name.startswith("."):
             return True

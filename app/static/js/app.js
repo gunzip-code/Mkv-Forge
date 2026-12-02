@@ -9,6 +9,10 @@
   const ChCtrl = global.MKVForgeChaptersController || {
     createMethods: () => ({}),
   };
+  const SJ = global.MKVForgeSplitJoin || null;
+  const SJCtrl = global.MKVForgeSplitJoinController || {
+    createMethods: () => ({}),
+  };
   const FT = global.MKVForgeFolderTree;
   const TS = global.MKVForgeToastStack;
   const NavHistory = global.MKVForgeNavHistory || null;
@@ -415,6 +419,7 @@
       PP,
       TM,
       Ch,
+      SJ,
       Theme,
       I18n,
 
@@ -636,6 +641,9 @@
       _cliPreviewReqSeq: 0,
       _lastCliPreviewFingerprint: "",
       chaptersModal: null,
+      splitModal: null,
+      joinModal: null,
+      splitJoinConfirmModal: null,
       _pendingOpenChaptersFileId: null,
 
       // Unified Folder Tree Picker modal state (Save As / Move Files / Move Folder / Browse)
@@ -834,6 +842,12 @@
               this.closeImportTrackModal();
             } else if (this.chaptersModal) {
               this.closeChaptersModal();
+            } else if (this.splitJoinConfirmModal) {
+              this.closeSplitJoinConfirmModal();
+            } else if (this.splitModal) {
+              this.closeSplitModal();
+            } else if (this.joinModal) {
+              this.closeJoinModal();
             } else if (this.addAudioModalOpen) {
               this.closeAddAudioModal();
             } else if (this.addAudioMenuOpen) {
@@ -1523,16 +1537,16 @@
 
       async copyApiKeyToClipboard() {
         if (!this.createdApiKeyModal || !this.createdApiKeyModal.key) return;
-        try {
-          await navigator.clipboard.writeText(this.createdApiKeyModal.key);
+        const ok = await this._writeTextToClipboard(this.createdApiKeyModal.key);
+        if (ok) {
           this.apiKeyCopied = true;
           this.showToast("API key copied to clipboard!", "success");
           setTimeout(() => {
             this.apiKeyCopied = false;
           }, 3000);
-        } catch (err) {
-          this.showToast("Could not copy to clipboard. Please copy manually.", "warning");
+          return;
         }
+        this.showToast("Could not copy to clipboard. Please copy manually.", "warning");
       },
 
       async submitDisableLocalAuth() {
@@ -2435,6 +2449,9 @@
             this.folderPickerOpen ||
             this.importTrackModal ||
             this.chaptersModal ||
+            this.splitModal ||
+            this.joinModal ||
+            this.splitJoinConfirmModal ||
             this.addAudioModalOpen ||
             this.addAudioMenuOpen ||
             this.jobsDrawerOpen
@@ -3074,9 +3091,9 @@
         }
       },
 
-      async copyCliCommand(text) {
-        const value = String(text || "").trim();
-        if (!value) return;
+      async _writeTextToClipboard(text) {
+        const value = String(text || "");
+        if (!value) return false;
         try {
           if (
             typeof navigator !== "undefined" &&
@@ -3084,11 +3101,48 @@
             typeof navigator.clipboard.writeText === "function"
           ) {
             await navigator.clipboard.writeText(value);
-            this.showToast("CLI command copied to clipboard.", "success");
-            return;
+            return true;
           }
         } catch (_err) {
-          // Fall through to notice
+          // Fall back to execCommand for non-HTTPS LAN origins
+        }
+        try {
+          if (
+            typeof document !== "undefined" &&
+            document.body &&
+            typeof document.createElement === "function" &&
+            typeof document.execCommand === "function"
+          ) {
+            const ta = document.createElement("textarea");
+            ta.value = value;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.top = "-9999px";
+            ta.style.left = "-9999px";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            if (typeof ta.setSelectionRange === "function") {
+              ta.setSelectionRange(0, value.length);
+            }
+            const copied = Boolean(document.execCommand("copy"));
+            document.body.removeChild(ta);
+            if (copied) return true;
+          }
+        } catch (_err) {
+          // Clipboard copy truly unavailable
+        }
+        return false;
+      },
+
+      async copyCliCommand(text) {
+        const value = String(text || "").trim();
+        if (!value) return;
+        const ok = await this._writeTextToClipboard(value);
+        if (ok) {
+          this.showToast("CLI command copied to clipboard.", "success");
+          return;
         }
         this.showToast("Copy unavailable in this browser context.", "error");
       },
@@ -3518,6 +3572,9 @@
           this.isEditorOpen ||
             this.editorDiscardConfirmOpen ||
             this.chaptersModal ||
+            this.splitModal ||
+            this.joinModal ||
+            this.splitJoinConfirmModal ||
             this.addAudioModalOpen ||
             this.importTrackModal ||
             this.folderPickerOpen ||
@@ -3825,6 +3882,11 @@
         if (this.testMediaModalOpen) active.push(L.TEST_MEDIA_MODAL || "test_media_modal");
         if (this.importTrackModal) active.push(L.IMPORT_TRACK_MODAL || "import_track_modal");
         if (this.chaptersModal) active.push(L.CHAPTERS_MODAL || "chapters_modal");
+        if (this.splitModal) active.push(L.SPLIT_MODAL || "split_modal");
+        if (this.joinModal) active.push(L.JOIN_MODAL || "join_modal");
+        if (this.splitJoinConfirmModal) {
+          active.push(L.SPLIT_JOIN_CONFIRM_MODAL || "split_join_confirm_modal");
+        }
         if (this.addAudioModalOpen) active.push(L.ADD_AUDIO_MODAL || "add_audio_modal");
         if (this.factoryResetModalOpen) active.push(L.FACTORY_RESET_MODAL || "factory_reset_modal");
         if (this.infoModal) active.push(L.INFO_MODAL || "info_modal");
@@ -3912,6 +3974,15 @@
             break;
           case L.CHAPTERS_MODAL || "chapters_modal":
             this.closeChaptersModal();
+            break;
+          case L.SPLIT_JOIN_CONFIRM_MODAL || "split_join_confirm_modal":
+            this.closeSplitJoinConfirmModal();
+            break;
+          case L.SPLIT_MODAL || "split_modal":
+            this.closeSplitModal();
+            break;
+          case L.JOIN_MODAL || "join_modal":
+            this.closeJoinModal();
             break;
           case L.IMPORT_TRACK_MODAL || "import_track_modal":
             this.closeImportTrackModal();
@@ -4533,6 +4604,9 @@
             this.folderPickerOpen ||
             this.importTrackModal ||
             this.chaptersModal ||
+            this.splitModal ||
+            this.joinModal ||
+            this.splitJoinConfirmModal ||
             this.addAudioModalOpen ||
             this.addAudioMenuOpen ||
             this.jobsDrawerOpen ||
@@ -5960,6 +6034,9 @@
       // Chapters Sheet controller methods (delegated from chapters_controller.js)
       ...ChCtrl.createMethods(),
 
+      // Split / Trim & Join / Append Sheet controller methods (delegated from split_join_controller.js)
+      ...SJCtrl.createMethods(),
+
       // Editor actions (+ Add Audio dropdown -> Progressive-Disclosure modal -> Inline track)
       _resolveDefaultBitrateForDraft(targetCodec, resolvedChannels) {
         const cfg = Ed.getBitrateConfigFor(targetCodec, resolvedChannels);
@@ -7066,6 +7143,24 @@
           return;
         }
 
+        if (this.folderPickerPurpose === "split_dest") {
+          if (this.splitModal) {
+            this.splitModal.destinationFolder = chosenPath;
+            this.scheduleSplitPreview();
+          }
+          this.closeFolderPicker();
+          return;
+        }
+
+        if (this.folderPickerPurpose === "join_dest") {
+          if (this.joinModal) {
+            this.joinModal.destinationFolder = chosenPath;
+            this.scheduleJoinPreview();
+          }
+          this.closeFolderPicker();
+          return;
+        }
+
         if (this.folderPickerPurpose === "move_files") {
           const fileIds =
             (this.folderPickerContext && this.folderPickerContext.fileIds) || [];
@@ -7542,6 +7637,8 @@
             this.openVerifyFilesModal([menu.file.id], {
               title: menu.file.filename,
             });
+          } else if (action === "split") {
+            this.openSplitModal(menu.file);
           } else if (action === "rescan") {
             this.rescanSingleFile(menu.file);
           } else if (action === "delete") {
@@ -8578,6 +8675,26 @@
           purpose: "batch_save_as",
           initialPath,
           title: "Choose Batch Destination Folder",
+          confirmLabel: "Select Folder",
+        });
+      },
+
+      async openSplitDestinationFolderPicker() {
+        if (!this.splitModal) return;
+        await this._openFolderPickerWithConfig({
+          purpose: "split_dest",
+          initialPath: this.splitModal.destinationFolder || C.FOLDER_TREE.ROOT_PATH,
+          title: "Choose Split Output Folder",
+          confirmLabel: "Select Folder",
+        });
+      },
+
+      async openJoinDestinationFolderPicker() {
+        if (!this.joinModal) return;
+        await this._openFolderPickerWithConfig({
+          purpose: "join_dest",
+          initialPath: this.joinModal.destinationFolder || C.FOLDER_TREE.ROOT_PATH,
+          title: "Choose Join Output Folder",
           confirmLabel: "Select Folder",
         });
       },

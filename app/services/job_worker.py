@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +28,7 @@ from app.services.processing_policy import (
     resolve_processing_policy,
 )
 from app.services.scanner import LibraryScanner
+from app.services.split_join_service import execute_join_job, execute_split_job
 from app.services.sse_broker import JobSSEBroker
 from app.services.subtitle_service import execute_subtitle_export
 from app.services.upload_service import (
@@ -96,13 +98,32 @@ def estimate_eta(
 
 
 def sweep_orphaned_temp_files(storage_root: Path) -> int:
-    """Recursively remove leftover `*.mkvforge.*` temp files inside `storage_root`."""
+    """Recursively remove leftover `*.mkvforge.*` temp files & `.mkvforge_split_*` staging dirs."""
     if not storage_root.is_dir():
         return 0
 
     removed = 0
-    for root_str, _dirnames, filenames in os.walk(storage_root, followlinks=False):
+    staging_prefix = AppConstants.SPLIT_STAGING_DIR_PREFIX.lower()
+    for root_str, dirnames, filenames in os.walk(storage_root, followlinks=False):
         current_dir = Path(root_str)
+        kept_dirs: list[str] = []
+        for dirname in dirnames:
+            if dirname.lower().startswith(staging_prefix):
+                stale_dir = current_dir / dirname
+                try:
+                    shutil.rmtree(stale_dir)
+                    removed += 1
+                    logger.info("Removed orphaned split staging dir: %s", stale_dir)
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to remove orphaned split staging dir %s: %s",
+                        stale_dir,
+                        exc,
+                    )
+            else:
+                kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
         for name in filenames:
             candidate = current_dir / name
             if not is_mkvforge_temp_file(candidate):
@@ -744,6 +765,46 @@ class JobWorker:
                     duration_us=duration_us,
                     media_repo=self._media_repo,
                     media_row=media_row,
+                    library_broker=self._library_broker,
+                    processing_policy=processing_policy,
+                    on_stage=_on_stage,
+                    on_progress=_on_progress,
+                    on_log=_on_log,
+                    on_process_started=_on_process_started,
+                    check_cancelled=_check_cancelled,
+                )
+            elif config.operation == AppConstants.JOB_OP_SPLIT:
+                assert config.split_config is not None
+                processing_policy = await asyncio.to_thread(
+                    self._resolve_processing_policy
+                )
+                result = await execute_split_job(
+                    source_path,
+                    config.split_config,
+                    job_id=job_id,
+                    storage_root=self._settings.storage_dir,
+                    media_repo=self._media_repo,
+                    scanner=self._scanner,
+                    folder_cache=self._folder_cache,
+                    library_broker=self._library_broker,
+                    processing_policy=processing_policy,
+                    on_stage=_on_stage,
+                    on_progress=_on_progress,
+                    on_log=_on_log,
+                    on_process_started=_on_process_started,
+                    check_cancelled=_check_cancelled,
+                )
+            elif config.operation == AppConstants.JOB_OP_JOIN:
+                assert config.join_config is not None
+                processing_policy = await asyncio.to_thread(
+                    self._resolve_processing_policy
+                )
+                result = await execute_join_job(
+                    config.join_config,
+                    storage_root=self._settings.storage_dir,
+                    media_repo=self._media_repo,
+                    scanner=self._scanner,
+                    folder_cache=self._folder_cache,
                     library_broker=self._library_broker,
                     processing_policy=processing_policy,
                     on_stage=_on_stage,

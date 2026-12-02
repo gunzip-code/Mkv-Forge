@@ -389,6 +389,30 @@
           track_ids: Array.isArray(trackIds) ? trackIds : [trackIds],
         }),
       }),
+    previewSplitFile: (fileId, splitConfig) =>
+      requestJson(`${API.FILES}/${encodeURIComponent(fileId)}/split/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ split_config: splitConfig }),
+      }),
+    enqueueSplitFile: (fileId, splitConfig) =>
+      requestJson(`${API.FILES}/${encodeURIComponent(fileId)}/split`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ split_config: splitConfig }),
+      }),
+    previewJoinFiles: (payload) =>
+      requestJson(`${API.FILES}/join/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    enqueueJoinFiles: (payload) =>
+      requestJson(`${API.FILES}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
     moveFiles: (fileIds, destinationFolder) =>
       requestJson(`${API.FILES}/move`, {
         method: "POST",

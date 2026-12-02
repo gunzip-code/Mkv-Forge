@@ -1338,6 +1338,10 @@ class TestChaptersControllerLifecycle:
             writable: true,
           }});
           await app.copyChapterPasteText();
+          // Exercise LAN HTTP fallback helper when provided by host app
+          app._writeTextToClipboard = async () => true;
+          await app.copyChapterPasteText();
+          delete app._writeTextToClipboard;
 
           // Empty text guard on parse
           app.chaptersModal.pasteText = "   ";

@@ -67,12 +67,21 @@ def is_mkvforge_temp_file(path: Path) -> bool:
     return AppConstants.TEMP_MARKER in path.name.lower()
 
 
+def is_mkvforge_staging_path(path: Path | str) -> bool:
+    """Return True if `path` is or resides inside an internal `.mkvforge_split_*` staging dir."""
+    raw = str(path or "").replace("\\", "/")
+    if not raw:
+        return False
+    prefix = AppConstants.SPLIT_STAGING_DIR_PREFIX.lower()
+    return any(part.lower().startswith(prefix) for part in PurePosixPath(raw).parts)
+
+
 def is_supported_media_file(path: Path) -> bool:
     """Return True if path is an indexable `.mkv` or `.mp4` media file."""
     name = path.name
     if not name or name.startswith(AppConstants.MACOS_APPLEDOUBLE_PREFIX):
         return False
-    if is_mkvforge_temp_file(path):
+    if is_mkvforge_temp_file(path) or is_mkvforge_staging_path(path):
         return False
     return path.suffix.lower() in AppConstants.SUPPORTED_MEDIA_EXTENSIONS
 

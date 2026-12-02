@@ -1180,7 +1180,16 @@
             return;
           }
         } catch (_err) {
-          // Fall through to unavailable notice
+          // Fall through to execCommand fallback helper
+        }
+        if (
+          typeof this._writeTextToClipboard === "function" &&
+          (await this._writeTextToClipboard(value))
+        ) {
+          if (typeof this.showToast === "function") {
+            this.showToast("Chapters copied to clipboard.", "success");
+          }
+          return;
         }
         if (typeof this.showToast === "function") {
           this.showToast("Copy unavailable in this browser context.", "error");

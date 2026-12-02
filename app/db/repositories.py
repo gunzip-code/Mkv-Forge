@@ -1728,8 +1728,28 @@ class JobRepository:
             ).fetchone()
         return None if row is None else dict(row)
 
+    @staticmethod
+    def _extract_join_part_filepaths(config_json: str | None) -> list[str]:
+        """Return normalized secondary/input filepaths from a persisted Join job config."""
+        if not isinstance(config_json, str) or "part_filepaths" not in config_json:
+            return []
+        try:
+            parsed = json.loads(config_json)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, dict):
+            return []
+        jcfg = parsed.get("join_config")
+        if not isinstance(jcfg, dict):
+            return []
+        parts = jcfg.get("part_filepaths")
+        if not isinstance(parts, list):
+            return []
+        return [str(p or "").strip().lstrip("/") for p in parts if str(p or "").strip()]
+
     def get_active_job_for_filepath(self, filepath: str) -> dict[str, Any] | None:
-        """Return an existing queued or running job for `filepath`, if any."""
+        """Return an existing queued or running job touching `filepath` (including Join parts)."""
+        normalized = str(filepath or "").strip().lstrip("/")
         with self._db.connect() as conn:
             row = conn.execute(
                 f"""
@@ -1745,7 +1765,28 @@ class JobRepository:
                     AppConstants.JOB_STATUS_RUNNING,
                 ),
             ).fetchone()
-        return None if row is None else dict(row)
+            if row is not None:
+                return dict(row)
+
+            # Check active/queued multi-part Join jobs whose secondary parts include `filepath`
+            join_rows = conn.execute(
+                f"""
+                SELECT {self._JOB_COLUMNS}
+                FROM jobs
+                WHERE status IN (?, ?)
+                  AND config_json LIKE '%part_filepaths%'
+                ORDER BY created_at ASC
+                """,
+                (
+                    AppConstants.JOB_STATUS_QUEUED,
+                    AppConstants.JOB_STATUS_RUNNING,
+                ),
+            ).fetchall()
+        for jrow in join_rows:
+            jdict = dict(jrow)
+            if normalized in self._extract_join_part_filepaths(jdict.get("config_json")):
+                return jdict
+        return None
 
     def get_active_job_in_folder(self, display_folder: str) -> dict[str, Any] | None:
         """Return any queued or running job targeting a file inside `display_folder`."""
@@ -1764,6 +1805,7 @@ class JobRepository:
             return None if row is None else dict(row)
 
         like_pattern = f"{_escape_like(rel_prefix)}/%"
+        folder_prefix_slash = f"{rel_prefix}/"
         with self._db.connect() as conn:
             row = conn.execute(
                 f"""
@@ -1781,7 +1823,28 @@ class JobRepository:
                     like_pattern,
                 ),
             ).fetchone()
-        return None if row is None else dict(row)
+            if row is not None:
+                return dict(row)
+
+            join_rows = conn.execute(
+                f"""
+                SELECT {self._JOB_COLUMNS}
+                FROM jobs
+                WHERE status IN (?, ?)
+                  AND config_json LIKE '%part_filepaths%'
+                ORDER BY created_at ASC
+                """,
+                (
+                    AppConstants.JOB_STATUS_QUEUED,
+                    AppConstants.JOB_STATUS_RUNNING,
+                ),
+            ).fetchall()
+        for jrow in join_rows:
+            jdict = dict(jrow)
+            for part_rel in self._extract_join_part_filepaths(jdict.get("config_json")):
+                if part_rel == rel_prefix or part_rel.startswith(folder_prefix_slash):
+                    return jdict
+        return None
 
     def claim_next_queued_job(
         self,

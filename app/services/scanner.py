@@ -74,9 +74,12 @@ def _discover_media_files(
 
     for root_str, dirnames, filenames in os.walk(resolved_root, followlinks=False):
         current_dir = Path(root_str)
-        if excluded_rel_prefix:
-            kept_dirs: list[str] = []
-            for dirname in sorted(dirnames):
+        staging_prefix = AppConstants.SPLIT_STAGING_DIR_PREFIX.lower()
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            if dirname.lower().startswith(staging_prefix):
+                continue
+            if excluded_rel_prefix:
                 try:
                     sub_rel = to_relative_storage_path(
                         (current_dir / dirname).resolve(strict=False),
@@ -86,10 +89,8 @@ def _discover_media_files(
                     continue
                 if is_rel_path_within_excluded_prefix(sub_rel, excluded_rel_prefix):
                     continue
-                kept_dirs.append(dirname)
-            dirnames[:] = kept_dirs
-        else:
-            dirnames.sort()
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
         filenames.sort()
 
         for filename in filenames:

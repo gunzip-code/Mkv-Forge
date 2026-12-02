@@ -444,6 +444,9 @@ window.MKVForgeConstants = Object.freeze({
       IMPORT_TRACK_MODAL: "import_track_modal",
       ADD_AUDIO_MODAL: "add_audio_modal",
       CHAPTERS_MODAL: "chapters_modal",
+      SPLIT_MODAL: "split_modal",
+      JOIN_MODAL: "join_modal",
+      SPLIT_JOIN_CONFIRM_MODAL: "split_join_confirm_modal",
       FACTORY_RESET_MODAL: "factory_reset_modal",
       INFO_MODAL: "info_modal",
       VERIFY_MODAL: "verify_modal",
@@ -467,6 +470,9 @@ window.MKVForgeConstants = Object.freeze({
       "import_track_modal",
       "add_audio_modal",
       "chapters_modal",
+      "split_modal",
+      "join_modal",
+      "split_join_confirm_modal",
       "factory_reset_modal",
       "info_modal",
       "verify_modal",
@@ -1410,6 +1416,27 @@ window.MKVForgeConstants = Object.freeze({
 
   CLI_PREVIEW: Object.freeze({
     DEBOUNCE_MS: 180,
+  }),
+
+  SPLIT_JOIN: Object.freeze({
+    MODE_TIMELINE: "timeline",
+    MODE_SIZE: "size",
+    SIZE_PRESETS_MB: Object.freeze([4096, 8192, 25600]),
+    MIN_SIZE_MB: 10,
+    MAX_SIZE_MB: 1048576,
+    MAX_CUTS: 199,
+    MAX_PARTS_GUARD: 200,
+    JOIN_MIN_FILES: 2,
+    JOIN_MAX_FILES: 50,
+    COMPAT_COMPATIBLE: "compatible",
+    COMPAT_WARNING: "warning",
+    COMPAT_INCOMPATIBLE: "incompatible",
+    PREVIEW_DEBOUNCE_MS: 200,
+    KEY_NUDGE_SMALL_SEC: 1,
+    KEY_NUDGE_LARGE_SEC: 5,
+    BYTES_PER_MIB: 1024 * 1024,
+    STAGE_SPLITTING: "splitting",
+    STAGE_JOINING: "joining",
   }),
 
   ATTACHMENTS: Object.freeze({

@@ -23,6 +23,7 @@ from app.api.split_join import router as split_join_router
 from app.api.files import router as files_router
 from app.api.folders import router as folders_router
 from app.api.health import router as health_router
+from app.api.inbox import router as inbox_router
 from app.api.jobs import router as jobs_router
 from app.api.maintenance import router as maintenance_router
 from app.api.scan import router as scan_router
@@ -34,6 +35,7 @@ from app.db.connection import DatabaseManager
 from app.db.repositories import (
     AppStateRepository,
     AuthRepository,
+    InboxRuleRepository,
     JobRepository,
     MediaFileRepository,
     TemplateRepository,
@@ -46,6 +48,7 @@ from app.logging_config import (
 from app.services.auth_service import AuthService
 from app.services.file_ops_service import FileOpsService
 from app.services.folder_sync import FolderReconcileCache
+from app.services.inbox_service import InboxRuleService
 from app.services.job_worker import JobWorker
 from app.services.library_events import LibraryEventBroker
 from app.services.maintenance_service import MaintenanceService
@@ -76,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     media_repo = MediaFileRepository(db_manager)
     job_repo = JobRepository(db_manager)
     template_repo = TemplateRepository(db_manager)
+    inbox_repo = InboxRuleRepository(db_manager)
     folder_reconcile_cache = FolderReconcileCache()
     user_settings_service = UserSettingsService(
         state_repo=state_repo,
@@ -110,6 +114,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job_repo=job_repo,
         library_broker=library_broker,
     )
+    inbox_service = InboxRuleService(
+        settings=resolved_settings,
+        inbox_repo=inbox_repo,
+        template_repo=template_repo,
+        media_repo=media_repo,
+        job_repo=job_repo,
+        job_worker=job_worker,
+        user_settings_service=user_settings_service,
+    )
+    job_worker.set_inbox_service(inbox_service)
     library_watcher = LibraryWatcher(
         settings=resolved_settings,
         media_repo=media_repo,
@@ -117,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scanner=scanner,
         library_broker=library_broker,
         user_settings_service=user_settings_service,
+        inbox_service=inbox_service,
     )
     maintenance_service = MaintenanceService(
         settings=resolved_settings,
@@ -168,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await maintenance_service.shutdown_scheduler()
         await library_watcher.shutdown()
+        await inbox_service.shutdown()
         library_broker.close()
         await job_worker.shutdown()
         await scanner.shutdown()
@@ -186,6 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.media_repo = media_repo
     application.state.job_repo = job_repo
     application.state.template_repo = template_repo
+    application.state.inbox_repo = inbox_repo
+    application.state.inbox_service = inbox_service
     application.state.scanner = scanner
     application.state.job_broker = job_broker
     application.state.job_worker = job_worker
@@ -211,6 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(folders_router)
     application.include_router(scan_router)
     application.include_router(batch_router)
+    application.include_router(inbox_router)
     application.include_router(jobs_router)
     application.include_router(tools_router)
 

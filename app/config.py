@@ -1404,6 +1404,33 @@ class AppConstants:
     )
     LOG_QUIET_THIRD_PARTY_LEVEL: str = "WARNING"
 
+    # Watch-Folder Auto-Processing (Inbox Rules)
+    INBOX_DEFAULT_SETTLE_SEC: int = 15
+    INBOX_MIN_SETTLE_SEC: int = 0
+    INBOX_MAX_SETTLE_SEC: int = 3600
+    INBOX_MIN_FILE_SIZE_MB_DEFAULT: int = 0
+    INBOX_MAX_FILE_SIZE_MB_LIMIT: int = 1_048_576
+    INBOX_MAX_RULES: int = 50
+    INBOX_MAX_EXCLUDE_GLOBS: int = 32
+    INBOX_RUN_HISTORY_LIMIT: int = 200
+    INBOX_RUNS_DEFAULT_PAGE_LIMIT: int = 50
+    INBOX_COLLISION_SKIP: str = "skip"
+    INBOX_COLLISION_AUTO_RENAME: str = "auto_rename"
+    INBOX_ALLOWED_COLLISION_POLICIES: frozenset[str] = frozenset(
+        {"skip", "auto_rename"}
+    )
+    INBOX_DEFAULT_EXTENSIONS: tuple[str, ...] = ("mkv", "mp4")
+    INBOX_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({"mkv", "mp4"})
+    INBOX_DEFAULT_EXCLUDE_GLOBS: tuple[str, ...] = ("*sample*", "*trailer*")
+    INBOX_OUTCOME_QUEUED: str = "queued"
+    INBOX_OUTCOME_SKIPPED: str = "skipped"
+    INBOX_OUTCOME_CONFLICT: str = "conflict"
+    INBOX_OUTCOME_IGNORED_FILTER: str = "ignored_filter"
+    INBOX_OUTCOME_ERROR: str = "error"
+    INBOX_OUTCOME_BASELINE: str = "baseline_ignored"
+    INBOX_OUTCOME_OUTPUT: str = "output_of_rule"
+    INBOX_CREATED_BY_PREFIX: str = "Auto: "
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:

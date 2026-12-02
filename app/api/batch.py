@@ -33,6 +33,10 @@ from app.services.batch_compiler import (
     build_batch_preview_response,
     compile_batch_plans,
 )
+from app.services.inbox_service import (
+    InboxRuleValidationError,
+    validate_rule_graph_acyclic,
+)
 from app.services.job_worker import DuplicateJobError, JobWorker
 from app.services.user_settings import UserSettingsService
 from app.utils.paths import PathSafetyError
@@ -124,6 +128,23 @@ async def update_template(
             detail="Template name must not be empty.",
         )
 
+    # Guardrail #3: Validate that editing this template does not create a self-loop or multi-rule cycle
+    inbox_repo = getattr(request.app.state, "inbox_repo", None)
+    if inbox_repo is not None:
+        all_inbox_rules = await asyncio.to_thread(inbox_repo.list_rules)
+        if any(int(r["template_id"]) == template_id for r in all_inbox_rules):
+            try:
+                validate_rule_graph_acyclic(
+                    all_rules=all_inbox_rules,
+                    updated_template_id=template_id,
+                    updated_template_spec=payload.rule,
+                )
+            except (InboxRuleValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=AppConstants.HTTP_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+
     try:
         updated = await asyncio.to_thread(
             template_repo.update_template,
@@ -153,6 +174,19 @@ async def delete_template(
 ) -> dict[str, Any]:
     """Delete a user-saved template by integer ID."""
     template_repo: TemplateRepository = request.app.state.template_repo
+    inbox_repo = getattr(request.app.state, "inbox_repo", None)
+    if inbox_repo is not None:
+        attached = await asyncio.to_thread(inbox_repo.list_by_template_id, template_id)
+        if attached:
+            folders = ", ".join(str(r["folder_path"]) for r in attached[:3])
+            raise HTTPException(
+                status_code=AppConstants.HTTP_CONFLICT,
+                detail=(
+                    f"Template is attached to {len(attached)} automation "
+                    f"{'rule' if len(attached) == 1 else 'rules'} ({folders}). "
+                    "Detach or delete the rule first."
+                ),
+            )
     deleted = await asyncio.to_thread(template_repo.delete_template, template_id)
     if not deleted:
         raise HTTPException(

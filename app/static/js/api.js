@@ -549,6 +549,43 @@
       requestJson(`${API.TEMPLATES}/${encodeURIComponent(templateId)}`, {
         method: "DELETE",
       }),
+    getInboxRules: () => requestJson(API.INBOX_RULES),
+    createInboxRule: (payload) =>
+      requestJson(API.INBOX_RULES, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    updateInboxRule: (ruleId, payload) =>
+      requestJson(`${API.INBOX_RULES}/${encodeURIComponent(ruleId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    toggleInboxRule: (ruleId, enabled) =>
+      requestJson(`${API.INBOX_RULES}/${encodeURIComponent(ruleId)}/toggle`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      }),
+    deleteInboxRule: (ruleId) =>
+      requestJson(`${API.INBOX_RULES}/${encodeURIComponent(ruleId)}`, {
+        method: "DELETE",
+      }),
+    dryRunInboxRule: (ruleId) =>
+      requestJson(`${API.INBOX_RULES}/${encodeURIComponent(ruleId)}/dry-run`, {
+        method: "POST",
+      }),
+    runInboxRuleNow: (ruleId, excludedFileIds = []) =>
+      requestJson(`${API.INBOX_RULES}/${encodeURIComponent(ruleId)}/run-now`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ excluded_file_ids: excludedFileIds }),
+      }),
+    getInboxRuleRuns: (ruleId, limit = 50) =>
+      requestJson(
+        `${API.INBOX_RULES}/${encodeURIComponent(ruleId)}/runs?limit=${encodeURIComponent(limit)}`
+      ),
     getSettings: () => requestJson(API.SETTINGS),
     getSettingsRuntime: () => requestJson(API.SETTINGS_RUNTIME),
     updateSettings: (patch) =>

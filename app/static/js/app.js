@@ -13,6 +13,38 @@
   const SJCtrl = global.MKVForgeSplitJoinController || {
     createMethods: () => ({}),
   };
+  const InboxCtrl = global.MKVForgeInboxController || {
+    createMethods: () => ({
+      loadInboxRules: () => Promise.resolve(),
+      closeInboxRuleModal() {
+        this.inboxRuleModal = null;
+      },
+      closeInboxDryRunModal() {
+        this.inboxDryRunModal = null;
+      },
+      closeInboxRunsModal() {
+        this.inboxRunsModal = null;
+      },
+      closeInboxDeleteModal() {
+        this.inboxDeleteModal = null;
+      },
+      openInboxRuleEditorForFolder: () => Promise.resolve(),
+    }),
+  };
+  const TemplatesCtrl = global.MKVForgeTemplatesController || {
+    createMethods: () => ({
+      closeTemplateModal() {
+        this.templateModal = null;
+      },
+      closeTemplateDeleteModal() {
+        this.templateDeleteModal = null;
+      },
+      openTemplateEditor() {},
+      templateUsageCount: () => 0,
+      templateUsageRules: () => [],
+      templateSummaryChips: () => [],
+    }),
+  };
   const FT = global.MKVForgeFolderTree;
   const TS = global.MKVForgeToastStack;
   const NavHistory = global.MKVForgeNavHistory || null;
@@ -680,6 +712,22 @@
       _batchPreviewTimer: null,
       _batchPreviewSeq: 0,
 
+      // Phase 19: Watch-Folder Auto-Processing (Inbox Rules) state
+      inboxState: {
+        loaded: false,
+        loading: false,
+        error: null,
+        rules: [],
+        watchMode: "watch",
+        watcherActive: false,
+      },
+      inboxRuleModal: null,
+      inboxDryRunModal: null,
+      inboxRunsModal: null,
+      inboxDeleteModal: null,
+      templateModal: null,
+      templateDeleteModal: null,
+
       // Scan SSE state
       scanTriggering: false,
       scanProgress: {
@@ -832,6 +880,18 @@
               this.newFolderModal = null;
             } else if (this.folderPickerOpen) {
               this.closeFolderPicker();
+            } else if (this.templateDeleteModal) {
+              this.closeTemplateDeleteModal();
+            } else if (this.templateModal) {
+              this.closeTemplateModal();
+            } else if (this.inboxDeleteModal) {
+              this.closeInboxDeleteModal();
+            } else if (this.inboxDryRunModal) {
+              this.closeInboxDryRunModal();
+            } else if (this.inboxRunsModal) {
+              this.closeInboxRunsModal();
+            } else if (this.inboxRuleModal) {
+              this.closeInboxRuleModal();
             } else if (this.batchModal) {
               this.closeBatchModal();
             } else if (this.testMediaModalOpen) {
@@ -1082,12 +1142,14 @@
       _startInitialDataAndStreams(connectStreamsNow = false) {
         this.loadDashboard();
         this.loadJobs();
+        this.loadInboxRules();
         if (this.route === C.ROUTES.LIBRARY) {
           this.loadLibrary();
         } else if (this.route === C.ROUTES.SETTINGS) {
           this.loadUserSettings();
           this.loadProcessingRuntime();
           this.loadMaintenanceStatus();
+          this.loadBatchTemplates();
           if (this.isLocalAuthEnabled && this.authAuthenticated) {
             this.loadAuthUsers();
             this.loadApiKeys();
@@ -3579,6 +3641,12 @@
             this.importTrackModal ||
             this.folderPickerOpen ||
             this.batchModal ||
+            this.inboxRuleModal ||
+            this.inboxDryRunModal ||
+            this.inboxRunsModal ||
+            this.inboxDeleteModal ||
+            this.templateModal ||
+            this.templateDeleteModal ||
             this.infoModal ||
             this.verifyModal ||
             this.isSettingsOpen ||
@@ -3619,6 +3687,8 @@
         this.loadUserSettings();
         this.loadProcessingRuntime();
         this.loadMaintenanceStatus();
+        this.loadInboxRules();
+        this.loadBatchTemplates();
         if (this.isLocalAuthEnabled && this.authAuthenticated) {
           this.loadAuthUsers();
           this.loadApiKeys();
@@ -3879,6 +3949,24 @@
           active.push(L.SETTINGS_MODAL || "settings_modal");
         }
         if (this.batchModal) active.push(L.BATCH_MODAL || "batch_modal");
+        if (this.inboxRuleModal) {
+          active.push(L.INBOX_RULE_MODAL || "inbox_rule_modal");
+        }
+        if (this.inboxDryRunModal) {
+          active.push(L.INBOX_DRY_RUN_MODAL || "inbox_dry_run_modal");
+        }
+        if (this.inboxRunsModal) {
+          active.push(L.INBOX_RUNS_MODAL || "inbox_runs_modal");
+        }
+        if (this.inboxDeleteModal) {
+          active.push(L.INBOX_DELETE_MODAL || "inbox_delete_modal");
+        }
+        if (this.templateModal) {
+          active.push(L.TEMPLATE_MODAL || "template_modal");
+        }
+        if (this.templateDeleteModal) {
+          active.push(L.TEMPLATE_DELETE_MODAL || "template_delete_modal");
+        }
         if (this.testMediaModalOpen) active.push(L.TEST_MEDIA_MODAL || "test_media_modal");
         if (this.importTrackModal) active.push(L.IMPORT_TRACK_MODAL || "import_track_modal");
         if (this.chaptersModal) active.push(L.CHAPTERS_MODAL || "chapters_modal");
@@ -3992,6 +4080,24 @@
             break;
           case L.BATCH_MODAL || "batch_modal":
             this.closeBatchModal();
+            break;
+          case L.INBOX_DELETE_MODAL || "inbox_delete_modal":
+            this.closeInboxDeleteModal();
+            break;
+          case L.INBOX_DRY_RUN_MODAL || "inbox_dry_run_modal":
+            this.closeInboxDryRunModal();
+            break;
+          case L.INBOX_RUNS_MODAL || "inbox_runs_modal":
+            this.closeInboxRunsModal();
+            break;
+          case L.INBOX_RULE_MODAL || "inbox_rule_modal":
+            this.closeInboxRuleModal();
+            break;
+          case L.TEMPLATE_DELETE_MODAL || "template_delete_modal":
+            this.closeTemplateDeleteModal();
+            break;
+          case L.TEMPLATE_MODAL || "template_modal":
+            this.closeTemplateModal();
             break;
           case L.SETTINGS_MODAL || "settings_modal":
             this.closeSettings();
@@ -6037,6 +6143,12 @@
       // Split / Trim & Join / Append Sheet controller methods (delegated from split_join_controller.js)
       ...SJCtrl.createMethods(),
 
+      // Watch-Folder Auto-Processing (Inbox Rules) controller methods (delegated from inbox_controller.js)
+      ...InboxCtrl.createMethods(),
+
+      // Standalone Settings -> Templates manager controller methods (delegated from templates_controller.js)
+      ...TemplatesCtrl.createMethods(),
+
       // Editor actions (+ Add Audio dropdown -> Progressive-Disclosure modal -> Inline track)
       _resolveDefaultBitrateForDraft(targetCodec, resolvedChannels) {
         const cfg = Ed.getBitrateConfigFor(targetCodec, resolvedChannels);
@@ -7161,6 +7273,47 @@
           return;
         }
 
+        if (this.folderPickerPurpose === "inbox_folder") {
+          const normalized = FT.normalizeFolderPath(chosenPath);
+          if (normalized === C.FOLDER_TREE.ROOT_PATH) {
+            this.folderTree.error =
+              "Choose a dedicated subfolder (like /downloads) rather than the storage root.";
+            return;
+          }
+          if (this.inboxRuleModal) {
+            this.inboxRuleModal.folderPath = normalized;
+            if (!String(this.inboxRuleModal.name || "").trim()) {
+              const leaf = normalized.split("/").filter(Boolean).pop();
+              if (leaf) {
+                this.inboxRuleModal.name = `${leaf} Auto`;
+              }
+            }
+            this.inboxRuleModal.error = null;
+          }
+          this.closeFolderPicker();
+          return;
+        }
+
+        if (this.folderPickerPurpose === "inbox_dest") {
+          const normalized = FT.normalizeFolderPath(chosenPath);
+          if (this.inboxRuleModal) {
+            this.inboxRuleModal.destinationFolderOverride = normalized;
+            this.inboxRuleModal.error = null;
+          }
+          this.closeFolderPicker();
+          return;
+        }
+
+        if (this.folderPickerPurpose === "template_dest") {
+          const normalized = FT.normalizeFolderPath(chosenPath);
+          if (this.templateModal && this.templateModal.rule) {
+            this.templateModal.rule.destination_folder = normalized;
+            this.templateModal.error = null;
+          }
+          this.closeFolderPicker();
+          return;
+        }
+
         if (this.folderPickerPurpose === "move_files") {
           const fileIds =
             (this.folderPickerContext && this.folderPickerContext.fileIds) || [];
@@ -7663,6 +7816,8 @@
         if (menu.kind === "folder" && menu.folder) {
           if (action === "batch_folder") {
             this.openBatchModalForFolder(menu.folder.path);
+          } else if (action === "inbox_rule") {
+            this.openInboxRuleEditorForFolder(menu.folder.path);
           } else if (action === "rename") {
             this.openRenameFolderModal(menu.folder.path);
           } else if (action === "move") {

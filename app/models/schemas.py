@@ -2288,5 +2288,239 @@ class JoinEnqueueResponse(BaseModel):
     part_count: int
 
 
+# ---------------------------------------------------------------------------
+# Watch-Folder Auto-Processing (Inbox Rules) Schemas
+# ---------------------------------------------------------------------------
+def normalize_inbox_folder_path(raw_folder: str) -> str:
+    """Normalize and validate an Inbox Rule folder path, rejecting storage root `/` (Guardrail #4)."""
+    cleaned = str(raw_folder or "").strip().replace("\\", "/")
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("folder_path must be a dedicated subfolder inside storage (e.g. /downloads)")
+    segments = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+    if not segments:
+        raise ValueError("Storage root '/' cannot be used as an inbox folder; choose a dedicated subfolder (e.g. /downloads)")
+    for seg in segments:
+        if seg in (".", ".."):
+            raise ValueError("folder_path must not contain relative traversal segments")
+    return "/" + "/".join(segments)
+
+
+class InboxRuleUpsertRequest(BaseModel):
+    """Request payload for POST /api/inbox-rules and PUT /api/inbox-rules/{id}."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str = Field(min_length=1, max_length=120)
+    folder_path: str = Field(min_length=1, max_length=512)
+    include_subfolders: bool = False
+    template_id: int = Field(ge=1)
+    enabled: bool = True
+    min_settle_sec: int = Field(
+        default=AppConstants.INBOX_DEFAULT_SETTLE_SEC,
+        ge=AppConstants.INBOX_MIN_SETTLE_SEC,
+        le=AppConstants.INBOX_MAX_SETTLE_SEC,
+    )
+    min_file_size_mb: int = Field(
+        default=AppConstants.INBOX_MIN_FILE_SIZE_MB_DEFAULT,
+        ge=0,
+        le=AppConstants.INBOX_MAX_FILE_SIZE_MB_LIMIT,
+    )
+    include_extensions: list[str] = Field(
+        default_factory=lambda: list(AppConstants.INBOX_DEFAULT_EXTENSIONS)
+    )
+    exclude_globs: list[str] = Field(
+        default_factory=lambda: list(AppConstants.INBOX_DEFAULT_EXCLUDE_GLOBS),
+        max_length=AppConstants.INBOX_MAX_EXCLUDE_GLOBS,
+    )
+    collision_policy: Literal["skip", "auto_rename"] = (
+        AppConstants.INBOX_COLLISION_SKIP  # type: ignore[assignment]
+    )
+    output_mode_override: Literal["replace", "keep_both", "save_as"] | None = None
+    destination_folder_override: str | None = Field(default=None, max_length=512)
+    delete_original_override: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Rule name must not be empty")
+        return cleaned
+
+    @field_validator("folder_path")
+    @classmethod
+    def _validate_folder_path(cls, v: str) -> str:
+        return normalize_inbox_folder_path(v)
+
+    @field_validator("include_extensions")
+    @classmethod
+    def _validate_extensions(cls, v: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for raw in v:
+            ext = str(raw or "").strip().lower().lstrip(".")
+            if not ext:
+                continue
+            if ext not in AppConstants.INBOX_ALLOWED_EXTENSIONS:
+                raise ValueError(
+                    f"Unsupported extension {raw!r}; allowed: {sorted(AppConstants.INBOX_ALLOWED_EXTENSIONS)}"
+                )
+            if ext not in normalized:
+                normalized.append(ext)
+        if not normalized:
+            raise ValueError("At least one media extension (mkv or mp4) must be selected")
+        return normalized
+
+    @field_validator("exclude_globs")
+    @classmethod
+    def _validate_exclude_globs(cls, v: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in v:
+            pat = str(raw or "").strip()
+            if pat and pat not in cleaned:
+                cleaned.append(pat[:120])
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_output_override(self) -> "InboxRuleUpsertRequest":
+        mode = self.output_mode_override
+        if mode == AppConstants.OUTPUT_MODE_SAVE_AS:
+            raw_dest = (self.destination_folder_override or "").strip().replace("\\", "/")
+            if not raw_dest:
+                raise ValueError(
+                    "Destination folder is required when output mode override is 'save_as'."
+                )
+            segments = [s.strip() for s in raw_dest.split("/") if s.strip() and s.strip() != "."]
+            if any(s == ".." for s in segments):
+                raise ValueError("Destination folder must not contain '..' traversal segments.")
+            norm_dest = "/" if not segments else "/" + "/".join(segments)
+            object.__setattr__(self, "destination_folder_override", norm_dest)
+            object.__setattr__(
+                self, "delete_original_override", bool(self.delete_original_override)
+            )
+        else:
+            object.__setattr__(self, "destination_folder_override", None)
+            object.__setattr__(self, "delete_original_override", None)
+        return self
+
+
+class InboxRuleToggleRequest(BaseModel):
+    """Request payload for PATCH /api/inbox-rules/{id}/toggle."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool
+
+
+class InboxRuleRunNowRequest(BaseModel):
+    """Optional request payload for POST /api/inbox-rules/{id}/run-now."""
+
+    model_config = ConfigDict(frozen=True)
+
+    excluded_file_ids: list[int] = Field(default_factory=list)
+
+
+class InboxRuleStats(BaseModel):
+    """Aggregate activity counters for one Inbox Rule."""
+
+    model_config = ConfigDict(frozen=True)
+
+    queued: int = 0
+    skipped: int = 0
+    conflict: int = 0
+    ignored_filter: int = 0
+    error: int = 0
+
+
+class InboxRuleResponse(BaseModel):
+    """Serialized Inbox Rule returned by API endpoints."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    name: str
+    folder_path: str
+    include_subfolders: bool
+    template_id: int
+    template_name: str
+    template_output_mode: str = AppConstants.DEFAULT_SETTINGS_OUTPUT_MODE
+    template_destination_folder: str | None = None
+    template_delete_original: bool = False
+    output_mode_override: Literal["replace", "keep_both", "save_as"] | None = None
+    destination_folder_override: str | None = None
+    delete_original_override: bool | None = None
+    effective_output_mode: str = AppConstants.DEFAULT_SETTINGS_OUTPUT_MODE
+    effective_destination_folder: str | None = None
+    effective_delete_original: bool = False
+    enabled: bool
+    min_settle_sec: int
+    min_file_size_mb: int
+    include_extensions: list[str]
+    exclude_globs: list[str]
+    collision_policy: Literal["skip", "auto_rename"]
+    last_triggered_at: str | None = None
+    created_at: str
+    updated_at: str
+    stats: InboxRuleStats = Field(default_factory=InboxRuleStats)
+
+
+class InboxRuleListResponse(BaseModel):
+    """Response payload for GET /api/inbox-rules."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rules: list[InboxRuleResponse] = Field(default_factory=list)
+    watch_mode: Literal["off", "watch", "poll"] = AppConstants.DEFAULT_WATCH_MODE  # type: ignore[assignment]
+    watcher_active: bool = False
+
+
+class InboxRuleRunItem(BaseModel):
+    """One activity log entry for an Inbox Rule."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    rule_id: int
+    filepath: str
+    filename: str
+    size_bytes: int
+    outcome: str
+    reason: str | None = None
+    job_id: str | None = None
+    created_at: str
+
+
+class InboxRuleRunsResponse(BaseModel):
+    """Response payload for GET /api/inbox-rules/{id}/runs."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule_id: int
+    runs: list[InboxRuleRunItem] = Field(default_factory=list)
+
+
+class InboxRuleDryRunResponse(BaseModel):
+    """Dry-run evaluation of an Inbox Rule against currently indexed files in its folder."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule_id: int
+    filtered_out_count: int = 0
+    filtered_out_files: list[str] = Field(default_factory=list)
+    preview: BatchPreviewResponse
+
+
+class InboxRuleRunNowResponse(BaseModel):
+    """Response payload for POST /api/inbox-rules/{id}/run-now."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule_id: int
+    enqueued_count: int = 0
+    skipped_count: int = 0
+    conflict_count: int = 0
+    filtered_out_count: int = 0
+    jobs: list[JobItemResponse] = Field(default_factory=list)
+
+
 
 

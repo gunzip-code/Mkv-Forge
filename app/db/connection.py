@@ -123,6 +123,51 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_user_id
     ON api_keys(user_id);
 CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash
     ON api_keys(key_hash);
+
+CREATE TABLE IF NOT EXISTS inbox_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    folder_path TEXT NOT NULL UNIQUE,
+    include_subfolders INTEGER NOT NULL DEFAULT 0,
+    template_id INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    min_settle_sec INTEGER NOT NULL DEFAULT 15,
+    min_file_size_mb INTEGER NOT NULL DEFAULT 0,
+    include_extensions TEXT NOT NULL DEFAULT '["mkv","mp4"]',
+    exclude_globs TEXT NOT NULL DEFAULT '["*sample*","*trailer*"]',
+    collision_policy TEXT NOT NULL DEFAULT 'skip',
+    output_mode_override TEXT,
+    destination_folder_override TEXT,
+    delete_original_override INTEGER,
+    last_triggered_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (template_id) REFERENCES job_templates(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_rules_template_id
+    ON inbox_rules(template_id);
+
+CREATE TABLE IF NOT EXISTS inbox_rule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id INTEGER NOT NULL,
+    filepath TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime REAL NOT NULL DEFAULT 0,
+    template_updated_at TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    job_id TEXT,
+    fingerprint_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (rule_id) REFERENCES inbox_rules(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_runs_lookup
+    ON inbox_rule_runs(rule_id, filepath, size_bytes, mtime, template_updated_at);
+CREATE INDEX IF NOT EXISTS idx_inbox_runs_rule_time
+    ON inbox_rule_runs(rule_id, created_at DESC, id DESC);
 """
 
 
@@ -226,6 +271,31 @@ class DatabaseManager:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_status_lane_created ON jobs(status, lane, created_at)"
         )
+
+        inbox_cols = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(inbox_rules)").fetchall()
+        }
+        if inbox_cols:
+            if "output_mode_override" not in inbox_cols:
+                conn.execute("ALTER TABLE inbox_rules ADD COLUMN output_mode_override TEXT")
+            if "destination_folder_override" not in inbox_cols:
+                conn.execute(
+                    "ALTER TABLE inbox_rules ADD COLUMN destination_folder_override TEXT"
+                )
+            if "delete_original_override" not in inbox_cols:
+                conn.execute(
+                    "ALTER TABLE inbox_rules ADD COLUMN delete_original_override INTEGER"
+                )
+
+        inbox_run_cols = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(inbox_rule_runs)").fetchall()
+        }
+        if inbox_run_cols and "fingerprint_active" not in inbox_run_cols:
+            conn.execute(
+                "ALTER TABLE inbox_rule_runs ADD COLUMN fingerprint_active INTEGER NOT NULL DEFAULT 1"
+            )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

@@ -226,6 +226,7 @@ class LibraryWatcher:
         scanner: LibraryScanner,
         library_broker: LibraryEventBroker,
         user_settings_service: UserSettingsService | None = None,
+        inbox_service: Any | None = None,
         poll_interval_ms: int = AppConstants.WATCH_POLL_INTERVAL_MS,
     ) -> None:
         self._settings = settings
@@ -234,6 +235,7 @@ class LibraryWatcher:
         self._scanner = scanner
         self._library_broker = library_broker
         self._user_settings_service = user_settings_service
+        self._inbox_service = inbox_service
         self._poll_interval_ms = poll_interval_ms
 
         self._stop_event = asyncio.Event()
@@ -678,6 +680,8 @@ class LibraryWatcher:
                     and abs(float(existing["mtime"]) - mtime_now)
                     <= AppConstants.MTIME_TOLERANCE_SEC
                 ):
+                    if self._inbox_service is not None:
+                        self._inbox_service.schedule_file_evaluation(existing)
                     return
 
                 action = "added" if existing is None else "updated"
@@ -722,6 +726,8 @@ class LibraryWatcher:
                     filepath=rel_filepath,
                     file_id=int(refreshed["id"]),
                 )
+                if self._inbox_service is not None:
+                    self._inbox_service.schedule_file_evaluation(refreshed)
         except asyncio.CancelledError:
             raise
 

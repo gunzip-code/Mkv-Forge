@@ -399,6 +399,23 @@ class MediaFileRepository:
             ).fetchall()
         return [(int(row["id"]), str(row["filepath"])) for row in rows]
 
+    @staticmethod
+    def _deactivate_inbox_fingerprints_on_conn(
+        conn: sqlite3.Connection, filepaths: Sequence[str]
+    ) -> None:
+        """Mark prior automation fingerprints inactive when files vanish/move, preserving Activity Log history."""
+        cleaned = [str(p) for p in filepaths if p]
+        if not cleaned:
+            return
+        conn.executemany(
+            """
+            UPDATE inbox_rule_runs
+            SET fingerprint_active = 0
+            WHERE filepath = ? AND fingerprint_active = 1
+            """,
+            [(path,) for path in cleaned],
+        )
+
     def delete_by_filepaths(self, filepaths: Iterable[str]) -> int:
         """Delete rows matching the given filepaths and return count deleted."""
         paths = list(filepaths)
@@ -409,15 +426,24 @@ class MediaFileRepository:
                 "DELETE FROM media_files WHERE filepath = ?",
                 [(path,) for path in paths],
             )
+            self._deactivate_inbox_fingerprints_on_conn(conn, paths)
             return int(cursor.rowcount)
 
     def delete_by_id(self, file_id: int) -> bool:
         """Delete a single row by primary key."""
         with self._db.connect() as conn:
+            existing = conn.execute(
+                "SELECT filepath FROM media_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
             cursor = conn.execute(
                 "DELETE FROM media_files WHERE id = ?",
                 (file_id,),
             )
+            if existing is not None and existing["filepath"]:
+                self._deactivate_inbox_fingerprints_on_conn(
+                    conn, [str(existing["filepath"])]
+                )
             return cursor.rowcount > 0
 
 
@@ -432,6 +458,10 @@ class MediaFileRepository:
     ) -> dict[str, Any] | None:
         """Update filepath/folder/filename after rename or move without re-probing."""
         with self._db.connect() as conn:
+            prev = conn.execute(
+                "SELECT filepath FROM media_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
             cursor = conn.execute(
                 """
                 UPDATE media_files
@@ -442,6 +472,10 @@ class MediaFileRepository:
             )
             if cursor.rowcount == 0:
                 return None
+            if prev is not None and prev["filepath"] and str(prev["filepath"]) != filepath:
+                self._deactivate_inbox_fingerprints_on_conn(
+                    conn, [str(prev["filepath"])]
+                )
             row = conn.execute(
                 "SELECT * FROM media_files WHERE id = ?",
                 (file_id,),
@@ -534,6 +568,8 @@ class MediaFileRepository:
                     "UPDATE media_files SET filepath = ?, folder = ? WHERE id = ?",
                     (new_fp, new_f, file_id),
                 )
+                if old_fp != new_fp:
+                    self._deactivate_inbox_fingerprints_on_conn(conn, [old_fp])
                 updated.append((file_id, new_fp))
         return updated
 
@@ -558,6 +594,9 @@ class MediaFileRepository:
                     WHERE folder = ? OR folder LIKE ? ESCAPE '\\'
                     """,
                     (norm, prefix_pattern),
+                )
+                self._deactivate_inbox_fingerprints_on_conn(
+                    conn, [fp for _fid, fp in deleted]
                 )
         return deleted
 
@@ -1966,6 +2005,57 @@ class JobRepository:
                 (AppConstants.JOB_STATUS_FAILED, error_message, now, job_id),
             )
 
+    def create_failed_job(
+        self,
+        *,
+        job_id: str,
+        filepath: str,
+        config_json: str,
+        error_message: str,
+        stage: str,
+        output_filepath: str | None = None,
+        created_by_name: str = AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME,
+        lane: str = AppConstants.JOB_LANE_MEDIA,
+    ) -> dict[str, Any]:
+        """Insert a terminal failed job directly into Jobs History (e.g., Automation destination conflict)."""
+        now = utc_now_iso()
+        resolved_lane = normalize_job_lane(lane)
+        author_name = (
+            created_by_name.strip()
+            if isinstance(created_by_name, str) and created_by_name.strip()
+            else AppConstants.AUTH_ANONYMOUS_DISPLAY_NAME
+        )
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    id, filepath, output_filepath, status, config_json,
+                    stage, progress, warnings_json, error_message,
+                    created_at, completed_at, created_by_user_id, created_by_name, batch_id, lane
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, NULL, ?, NULL, ?)
+                """,
+                (
+                    job_id,
+                    filepath,
+                    output_filepath,
+                    AppConstants.JOB_STATUS_FAILED,
+                    config_json,
+                    stage,
+                    error_message,
+                    now,
+                    now,
+                    author_name,
+                    resolved_lane,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
     def mark_cancelled(
         self,
         job_id: str,
@@ -2600,6 +2690,483 @@ class AuthRepository:
                 (api_key_id, user_id),
             )
             return cursor.rowcount > 0
+
+
+class InboxRuleRepository:
+    """SQLite persistence for Watch-Folder Auto-Processing (Inbox Rules) and run ledger."""
+
+    _RULE_COLUMNS = (
+        "r.id, r.name, r.folder_path, r.include_subfolders, r.template_id, "
+        "r.enabled, r.min_settle_sec, r.min_file_size_mb, r.include_extensions, "
+        "r.exclude_globs, r.collision_policy, r.output_mode_override, "
+        "r.destination_folder_override, r.delete_original_override, "
+        "r.last_triggered_at, r.created_at, r.updated_at, "
+        "t.name AS template_name, t.rule_json AS template_rule_json, "
+        "t.updated_at AS template_updated_at"
+    )
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    @staticmethod
+    def _decode_json_list(raw: str | None, default: tuple[str, ...]) -> list[str]:
+        if not raw:
+            return list(default)
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return list(default)
+        return [str(x) for x in parsed] if isinstance(parsed, list) else list(default)
+
+    @classmethod
+    def _hydrate_rule(cls, row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        d = dict(row)
+        d["include_subfolders"] = bool(d.get("include_subfolders"))
+        d["enabled"] = bool(d.get("enabled"))
+        d["include_extensions"] = cls._decode_json_list(
+            d.get("include_extensions"), AppConstants.INBOX_DEFAULT_EXTENSIONS
+        )
+        d["exclude_globs"] = cls._decode_json_list(
+            d.get("exclude_globs"), AppConstants.INBOX_DEFAULT_EXCLUDE_GLOBS
+        )
+        raw_del = d.get("delete_original_override")
+        d["delete_original_override"] = None if raw_del is None else bool(raw_del)
+        return d
+
+    def list_rules(self, *, enabled_only: bool = False) -> list[dict[str, Any]]:
+        where = "WHERE r.enabled = 1" if enabled_only else ""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {self._RULE_COLUMNS}
+                FROM inbox_rules r
+                JOIN job_templates t ON t.id = r.template_id
+                {where}
+                ORDER BY r.folder_path ASC, r.id ASC
+                """
+            ).fetchall()
+        return [hydrated for r in rows if (hydrated := self._hydrate_rule(r)) is not None]
+
+    def get_by_id(self, rule_id: int) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT {self._RULE_COLUMNS}
+                FROM inbox_rules r
+                JOIN job_templates t ON t.id = r.template_id
+                WHERE r.id = ?
+                """,
+                (int(rule_id),),
+            ).fetchone()
+        return self._hydrate_rule(row)
+
+    def get_by_folder(self, folder_path: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT {self._RULE_COLUMNS}
+                FROM inbox_rules r
+                JOIN job_templates t ON t.id = r.template_id
+                WHERE r.folder_path = ?
+                """,
+                (folder_path,),
+            ).fetchone()
+        return self._hydrate_rule(row)
+
+    def list_by_template_id(self, template_id: int) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {self._RULE_COLUMNS}
+                FROM inbox_rules r
+                JOIN job_templates t ON t.id = r.template_id
+                WHERE r.template_id = ?
+                ORDER BY r.folder_path ASC, r.id ASC
+                """,
+                (int(template_id),),
+            ).fetchall()
+        return [hydrated for r in rows if (hydrated := self._hydrate_rule(r)) is not None]
+
+    def create_rule(
+        self,
+        *,
+        name: str,
+        folder_path: str,
+        template_id: int,
+        include_subfolders: bool = False,
+        enabled: bool = True,
+        min_settle_sec: int = AppConstants.INBOX_DEFAULT_SETTLE_SEC,
+        min_file_size_mb: int = AppConstants.INBOX_MIN_FILE_SIZE_MB_DEFAULT,
+        include_extensions: list[str] | tuple[str, ...] = AppConstants.INBOX_DEFAULT_EXTENSIONS,
+        exclude_globs: list[str] | tuple[str, ...] = AppConstants.INBOX_DEFAULT_EXCLUDE_GLOBS,
+        collision_policy: str = AppConstants.INBOX_COLLISION_SKIP,
+        output_mode_override: str | None = None,
+        destination_folder_override: str | None = None,
+        delete_original_override: bool | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        del_override_int = (
+            None
+            if delete_original_override is None
+            else (1 if delete_original_override else 0)
+        )
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO inbox_rules (
+                    name, folder_path, include_subfolders, template_id, enabled,
+                    min_settle_sec, min_file_size_mb, include_extensions,
+                    exclude_globs, collision_policy, output_mode_override,
+                    destination_folder_override, delete_original_override,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name,
+                    folder_path,
+                    1 if include_subfolders else 0,
+                    int(template_id),
+                    1 if enabled else 0,
+                    int(min_settle_sec),
+                    int(min_file_size_mb),
+                    json.dumps(list(include_extensions)),
+                    json.dumps(list(exclude_globs)),
+                    collision_policy,
+                    output_mode_override,
+                    destination_folder_override,
+                    del_override_int,
+                    now,
+                    now,
+                ),
+            )
+            rule_id = int(cursor.lastrowid)
+        created = self.get_by_id(rule_id)
+        assert created is not None
+        return created
+
+    def update_rule(
+        self,
+        rule_id: int,
+        *,
+        name: str,
+        folder_path: str,
+        include_subfolders: bool,
+        template_id: int,
+        enabled: bool,
+        min_settle_sec: int,
+        min_file_size_mb: int,
+        include_extensions: list[str],
+        exclude_globs: list[str],
+        collision_policy: str,
+        output_mode_override: str | None = None,
+        destination_folder_override: str | None = None,
+        delete_original_override: bool | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        del_override_int = (
+            None
+            if delete_original_override is None
+            else (1 if delete_original_override else 0)
+        )
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE inbox_rules
+                SET name = ?,
+                    folder_path = ?,
+                    include_subfolders = ?,
+                    template_id = ?,
+                    enabled = ?,
+                    min_settle_sec = ?,
+                    min_file_size_mb = ?,
+                    include_extensions = ?,
+                    exclude_globs = ?,
+                    collision_policy = ?,
+                    output_mode_override = ?,
+                    destination_folder_override = ?,
+                    delete_original_override = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    folder_path,
+                    1 if include_subfolders else 0,
+                    int(template_id),
+                    1 if enabled else 0,
+                    int(min_settle_sec),
+                    int(min_file_size_mb),
+                    json.dumps(list(include_extensions)),
+                    json.dumps(list(exclude_globs)),
+                    collision_policy,
+                    output_mode_override,
+                    destination_folder_override,
+                    del_override_int,
+                    now,
+                    int(rule_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_by_id(rule_id)
+
+    def toggle_enabled(self, rule_id: int, enabled: bool) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE inbox_rules SET enabled = ?, updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, now, int(rule_id)),
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_by_id(rule_id)
+
+    def touch_last_triggered(self, rule_id: int) -> None:
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE inbox_rules SET last_triggered_at = ? WHERE id = ?",
+                (now, int(rule_id)),
+            )
+
+    def delete_rule(self, rule_id: int) -> bool:
+        with self._db.connect() as conn:
+            conn.execute("DELETE FROM inbox_rule_runs WHERE rule_id = ?", (int(rule_id),))
+            cursor = conn.execute("DELETE FROM inbox_rules WHERE id = ?", (int(rule_id),))
+            return cursor.rowcount > 0
+
+    def record_run(
+        self,
+        *,
+        rule_id: int,
+        filepath: str,
+        filename: str,
+        size_bytes: int,
+        mtime: float,
+        template_updated_at: str,
+        outcome: str,
+        reason: str | None = None,
+        job_id: str | None = None,
+    ) -> int:
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO inbox_rule_runs (
+                    rule_id, filepath, filename, size_bytes, mtime,
+                    template_updated_at, outcome, reason, job_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(rule_id),
+                    filepath,
+                    filename,
+                    int(size_bytes),
+                    float(mtime),
+                    str(template_updated_at or ""),
+                    outcome,
+                    reason,
+                    job_id,
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def record_baseline_files(
+        self,
+        rule_id: int,
+        media_rows: list[dict[str, Any]],
+        template_updated_at: str,
+    ) -> int:
+        """Snapshot currently indexed files as `baseline_ignored` so existing files aren't auto-queued."""
+        if not media_rows:
+            return 0
+        now = utc_now_iso()
+        rows_to_insert = [
+            (
+                int(rule_id),
+                str(r["filepath"]),
+                str(r["filename"]),
+                int(r.get("size_bytes") or 0),
+                float(r.get("mtime") or 0.0),
+                str(template_updated_at or ""),
+                AppConstants.INBOX_OUTCOME_BASELINE,
+                "Existing file when rule was created",
+                None,
+                now,
+            )
+            for r in media_rows
+        ]
+        with self._db.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO inbox_rule_runs (
+                    rule_id, filepath, filename, size_bytes, mtime,
+                    template_updated_at, outcome, reason, job_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+        return len(rows_to_insert)
+
+    def has_recorded_fingerprint(
+        self,
+        *,
+        rule_id: int,
+        filepath: str,
+        size_bytes: int,
+        mtime: float,
+        template_updated_at: str,
+    ) -> bool:
+        """Return True if this exact file content was already recorded (baseline/output/processed).
+
+        Note: `baseline_ignored` and `output_of_rule` match regardless of later template edits
+        so editing a template never retroactively triggers pre-existing baseline files or prior
+        outputs. Other outcomes (`queued`, `skipped`, `conflict`, `ignored_filter`, `error`)
+        match per `template_updated_at`.
+        """
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT size_bytes, mtime, template_updated_at, outcome
+                FROM inbox_rule_runs
+                WHERE rule_id = ? AND filepath = ? AND fingerprint_active = 1
+                """,
+                (int(rule_id), filepath),
+            ).fetchall()
+        for r in rows:
+            if int(r["size_bytes"]) != int(size_bytes):
+                continue
+            if abs(float(r["mtime"]) - float(mtime)) > AppConstants.MTIME_TOLERANCE_SEC:
+                continue
+            outcome = str(r["outcome"])
+            if outcome in (
+                AppConstants.INBOX_OUTCOME_BASELINE,
+                AppConstants.INBOX_OUTCOME_OUTPUT,
+            ):
+                return True
+            if str(r["template_updated_at"] or "") == str(template_updated_at or ""):
+                return True
+        return False
+
+    def list_runs(
+        self,
+        rule_id: int,
+        *,
+        limit: int = AppConstants.INBOX_RUNS_DEFAULT_PAGE_LIMIT,
+        include_internal: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return recent activity log entries for `rule_id`."""
+        filter_clause = (
+            ""
+            if include_internal
+            else "AND outcome NOT IN (?, ?)"
+        )
+        params: list[Any] = [int(rule_id)]
+        if not include_internal:
+            params.extend(
+                [AppConstants.INBOX_OUTCOME_BASELINE, AppConstants.INBOX_OUTCOME_OUTPUT]
+            )
+        params.append(max(1, min(int(limit), AppConstants.INBOX_RUN_HISTORY_LIMIT)))
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, rule_id, filepath, filename, size_bytes, mtime,
+                       template_updated_at, outcome, reason, job_id, created_at
+                FROM inbox_rule_runs
+                WHERE rule_id = ?
+                {filter_clause}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_rule_stats(self, rule_id: int) -> dict[str, int]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT outcome, COUNT(*) AS cnt
+                FROM inbox_rule_runs
+                WHERE rule_id = ?
+                GROUP BY outcome
+                """,
+                (int(rule_id),),
+            ).fetchall()
+        counts = {str(r["outcome"]): int(r["cnt"]) for r in rows}
+        return {
+            "queued": counts.get(AppConstants.INBOX_OUTCOME_QUEUED, 0),
+            "skipped": counts.get(AppConstants.INBOX_OUTCOME_SKIPPED, 0),
+            "conflict": counts.get(AppConstants.INBOX_OUTCOME_CONFLICT, 0),
+            "ignored_filter": counts.get(AppConstants.INBOX_OUTCOME_IGNORED_FILTER, 0),
+            "error": counts.get(AppConstants.INBOX_OUTCOME_ERROR, 0),
+        }
+
+    def prune_old_runs(
+        self,
+        rule_id: int,
+        *,
+        keep_latest: int = AppConstants.INBOX_RUN_HISTORY_LIMIT,
+    ) -> int:
+        """Safely prune stale run rows WITHOUT evicting active fingerprints (Guardrail #1).
+
+        Never deletes:
+        - Any `baseline_ignored` or `output_of_rule` row whose filepath is still in `media_files`.
+        - The latest run row per `(rule_id, filepath)` for any filepath still in `media_files`.
+
+        Prunes ONLY:
+        1. Superseded older non-protected rows for the same `(rule_id, filepath)`.
+        2. Excess rows for filepaths no longer in `media_files` beyond `keep_latest`.
+        """
+        deleted = 0
+        with self._db.connect() as conn:
+            # 1. Remove superseded older rows for the same (rule_id, filepath) while preserving
+            #    baseline_ignored / output_of_rule for still-present files and the newest row per file.
+            c1 = conn.execute(
+                """
+                DELETE FROM inbox_rule_runs
+                WHERE rule_id = ?
+                  AND outcome NOT IN (?, ?)
+                  AND id NOT IN (
+                      SELECT MAX(id)
+                      FROM inbox_rule_runs
+                      WHERE rule_id = ?
+                      GROUP BY filepath
+                  )
+                """,
+                (
+                    int(rule_id),
+                    AppConstants.INBOX_OUTCOME_BASELINE,
+                    AppConstants.INBOX_OUTCOME_OUTPUT,
+                    int(rule_id),
+                ),
+            )
+            deleted += int(c1.rowcount)
+
+            # 2. Remove excess rows ONLY for filepaths that no longer exist in media_files
+            c2 = conn.execute(
+                """
+                DELETE FROM inbox_rule_runs
+                WHERE rule_id = ?
+                  AND filepath NOT IN (SELECT filepath FROM media_files)
+                  AND id NOT IN (
+                      SELECT id
+                      FROM inbox_rule_runs
+                      WHERE rule_id = ?
+                      ORDER BY created_at DESC, id DESC
+                      LIMIT ?
+                  )
+                """,
+                (int(rule_id), int(rule_id), max(1, int(keep_latest))),
+            )
+            deleted += int(c2.rowcount)
+        return deleted
 
 
 

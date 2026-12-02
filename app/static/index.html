@@ -43,12 +43,12 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.4" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.20"></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.6" />
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.23"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.15"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.16"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.2"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
@@ -64,7 +64,9 @@
   <script defer src="/static/js/batch.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.23"></script>
+  <script defer src="/static/js/inbox_controller.js?v=0.1.0-p19.3"></script>
+  <script defer src="/static/js/templates_controller.js?v=0.1.0-p19.2"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.26"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -1287,6 +1289,34 @@
                     </span>
                   </template>
                 </nav>
+                <template x-if="inboxActiveFolderRule()">
+                  <button type="button"
+                    @click="openInboxRuleRunsModal(inboxActiveFolderRule().rule)"
+                    :title="(() => {
+                      const active = inboxActiveFolderRule();
+                      const eff = inboxRuleEffectiveSummary(active.rule);
+                      const prefix = active.inherited
+                        ? `Inherited automation rule '${active.rule.name}' from ${active.rule.folder_path}`
+                        : `Automation rule '${active.rule.name}' (${active.rule.enabled ? 'active' : 'paused'})`;
+                      const delNote = eff.deleteOriginal ? ' · Deletes original' : '';
+                      return `${prefix} · ${eff.label}${delNote}`;
+                    })()"
+                    class="inline-flex max-w-[260px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+                    :class="inboxActiveFolderRule().rule.enabled
+                      ? 'border-[var(--color-status-ok-border)] bg-[var(--color-status-ok-bg)] text-[var(--color-status-ok)]'
+                      : 'border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] text-[var(--color-status-warn)]'">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full"
+                      :class="inboxActiveFolderRule().rule.enabled ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
+                      aria-hidden="true"></span>
+                    <span class="truncate"
+                      x-text="(() => {
+                        const r = inboxActiveFolderRule().rule;
+                        const eff = inboxRuleEffectiveSummary(r);
+                        const base = `${r.enabled ? 'Auto' : 'Paused'}: ${r.template_name}`;
+                        return eff.dest ? `${base} → ${eff.dest}` : base;
+                      })()"></span>
+                  </button>
+                </template>
               </div>
 
               <!-- Desktop Folder Layout Switcher + New Folder Button -->
@@ -3566,7 +3596,8 @@
         <!-- SCREEN 5: FULL-SCREEN SETTINGS POPUP (iPadOS Split / iOS List)  -->
         <!-- =============================================================== -->
         <section x-cloak x-show="settingsModalOpen || route === C.ROUTES.SETTINGS" x-transition.opacity.duration.150ms
-          @keydown.escape.window="if (isSettingsOpen) closeSettings()" role="dialog" aria-modal="true"
+          @keydown.escape.window="if (isSettingsOpen && !folderPickerOpen && !templateModal && !templateDeleteModal && !inboxRuleModal && !inboxDryRunModal && !inboxRunsModal && !inboxDeleteModal && !factoryResetModalOpen) closeSettings()"
+          role="dialog" aria-modal="true"
           aria-label="Settings" class="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 md:p-6 lg:p-8">
           <!-- Translucent Blurred Backdrop around all 4 edges -->
           <div @click="closeSettings()" class="fixed inset-0 bg-black/75 backdrop-blur-xs" aria-hidden="true"></div>
@@ -3660,6 +3691,12 @@
                                   d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z">
                                 </path>
                               </svg>
+                              <svg x-show="sec.id === C.SETTINGS_SECTIONS.TEMPLATES" class="h-3.5 w-3.5"
+                                viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path
+                                  d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z">
+                                </path>
+                              </svg>
                               <svg x-show="sec.id === C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE" class="h-3.5 w-3.5"
                                 viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                                 <path
@@ -3676,6 +3713,12 @@
                                 viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                                 <path
                                   d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z">
+                                </path>
+                              </svg>
+                              <svg x-show="sec.id === C.SETTINGS_SECTIONS.AUTOMATION" class="h-3.5 w-3.5"
+                                viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path
+                                  d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z">
                                 </path>
                               </svg>
                               <svg x-show="sec.id === C.SETTINGS_SECTIONS.ABOUT" class="h-3.5 w-3.5" viewBox="0 0 24 24"
@@ -4460,7 +4503,7 @@
                   <!-- CATEGORY 2: MEDIA & REMUXING                              -->
                   <!-- ========================================================= -->
                   <div class="space-y-2.5"
-                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PLAYBACK_PROFILE || activeSettingsSection === C.SETTINGS_SECTIONS.AUDIO_TRACKS || activeSettingsSection === C.SETTINGS_SECTIONS.OUTPUT_METADATA) ? 'md:block' : 'md:hidden'">
+                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PLAYBACK_PROFILE || activeSettingsSection === C.SETTINGS_SECTIONS.AUDIO_TRACKS || activeSettingsSection === C.SETTINGS_SECTIONS.OUTPUT_METADATA || activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES) ? 'md:block' : 'md:hidden'">
                     <p class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">Media &amp; Remuxing
                     </p>
 
@@ -4906,13 +4949,109 @@
                         </div>
                       </div>
                     </div>
+
+                    <!-- Section 2D: Reusable Processing Templates (Batch Studio & Automation) -->
+                    <div class="ui-panel overflow-hidden"
+                      :class="activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES ? 'md:block' : 'md:hidden'">
+                      <button type="button" @click="toggleMobileSettingsSection(C.SETTINGS_SECTIONS.TEMPLATES)"
+                        :aria-expanded="mobileSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES ? 'true' : 'false'"
+                        class="ui-row flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left md:hidden">
+                        <div class="flex min-w-0 items-center gap-3">
+                          <span
+                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-ui-sm border border-subtle bg-inset text-accent">
+                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <path
+                                d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z">
+                              </path>
+                            </svg>
+                          </span>
+                          <div class="min-w-0">
+                            <p class="text-xs font-semibold text-ink-primary">Templates</p>
+                            <p class="truncate text-xs text-ink-secondary">Reusable presets for Batch Studio &amp; Automation</p>
+                          </div>
+                        </div>
+                        <svg class="h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150"
+                          :class="mobileSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES ? 'rotate-180 text-accent' : ''"
+                          viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
+                        </svg>
+                      </button>
+
+                      <div class="border-t border-subtle p-3 space-y-4 sm:p-4 md:border-t-0 md:p-5 md:space-y-5"
+                        :class="[activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES ? 'md:block' : 'md:hidden', mobileSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES ? 'block' : 'hidden']">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                          <div class="min-w-0">
+                            <h2 class="ui-section-title">Processing Templates</h2>
+                            <p class="mt-0.5 text-xs text-ink-secondary">
+                              Create and manage reusable processing presets shared across Batch Studio and watch-folder
+                              Automation rules.
+                            </p>
+                          </div>
+                          <button type="button" @click="openTemplateEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
+                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
+                            </svg>
+                            <span>New Template</span>
+                          </button>
+                        </div>
+
+                        <!-- Empty State -->
+                        <div x-show="inboxAvailableTemplates().length === 0"
+                          class="rounded-ui-md border border-dashed border-default bg-inset/40 px-4 py-6 text-center space-y-2">
+                          <p class="text-xs font-medium text-ink-primary">No templates saved yet</p>
+                          <p class="mx-auto max-w-md text-xs text-ink-secondary">
+                            Save your audio conversion, track filtering, and metadata cleanup rules once, then reuse
+                            them in Batch Studio or attach them to Automation rules with per-folder output destinations.
+                          </p>
+                        </div>
+
+                        <!-- Templates List -->
+                        <div x-show="inboxAvailableTemplates().length > 0" class="space-y-3">
+                          <template x-for="tpl in inboxAvailableTemplates()" :key="`settings-tpl-${tpl.template_id}`">
+                            <div class="rounded-ui-md border border-subtle bg-inset/50 p-3.5 space-y-2.5">
+                              <div class="flex flex-wrap items-start justify-between gap-2.5">
+                                <div class="min-w-0 flex-1 space-y-1">
+                                  <div class="flex flex-wrap items-center gap-2">
+                                    <p class="truncate text-xs font-semibold text-ink-primary" x-text="tpl.name"></p>
+                                    <span x-show="templateUsageCount(tpl.template_id) > 0"
+                                      class="ui-status ui-status-ok ui-num text-[11px]"
+                                      x-text="`Used by ${templateUsageCount(tpl.template_id)} ${templateUsageCount(tpl.template_id) === 1 ? 'rule' : 'rules'}`"></span>
+                                  </div>
+                                  <p x-show="tpl.description" class="text-xs text-ink-secondary" x-text="tpl.description"></p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <button type="button" @click="openTemplateEditor(tpl)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Edit</button>
+                                  <button type="button" @click="openTemplateEditor(tpl, { duplicate: true })"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Duplicate</button>
+                                  <button type="button" @click="requestDeleteTemplate(tpl)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary text-[var(--color-status-err)]">Delete</button>
+                                </div>
+                              </div>
+
+                              <!-- Action Summary Pills -->
+                              <div class="flex flex-wrap items-center gap-1.5 pt-1">
+                                <template x-for="(chip, ci) in templateSummaryChips(tpl)" :key="`tpl-chip-${tpl.template_id}-${ci}`">
+                                  <span class="text-[11px]"
+                                    :title="chip.title || chip.label"
+                                    :class="chip.tone === 'warn'
+                                      ? 'ui-status ui-status-warn'
+                                      : (chip.tone === 'info' ? 'ui-status ui-status-info' : 'ui-tag')"
+                                    x-text="chip.label"></span>
+                                </template>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <!-- ========================================================= -->
                   <!-- CATEGORY 3: STORAGE & SYSTEM                              -->
                   <!-- ========================================================= -->
                   <div class="space-y-2.5"
-                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE || activeSettingsSection === C.SETTINGS_SECTIONS.MAINTENANCE || activeSettingsSection === C.SETTINGS_SECTIONS.AUTO_CLEANUP) ? 'md:block' : 'md:hidden'">
+                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE || activeSettingsSection === C.SETTINGS_SECTIONS.MAINTENANCE || activeSettingsSection === C.SETTINGS_SECTIONS.AUTO_CLEANUP || activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION) ? 'md:block' : 'md:hidden'">
                     <p class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">Storage &amp; System
                     </p>
 
@@ -5345,6 +5484,147 @@
                                 class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
                             </label>
                           </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Section 4d: Watch-Folder Auto-Processing (Inbox Rules) -->
+                    <div class="ui-panel overflow-hidden"
+                      :class="activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden'">
+                      <button type="button" @click="toggleMobileSettingsSection(C.SETTINGS_SECTIONS.AUTOMATION)"
+                        :aria-expanded="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'true' : 'false'"
+                        class="ui-row flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left md:hidden">
+                        <div class="flex min-w-0 items-center gap-3">
+                          <span
+                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-ui-sm border border-subtle bg-inset text-accent">
+                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <path
+                                d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z">
+                              </path>
+                            </svg>
+                          </span>
+                          <div class="min-w-0">
+                            <p class="text-xs font-semibold text-ink-primary">Automation</p>
+                            <p class="truncate text-xs text-ink-secondary">Watch-folder auto-processing</p>
+                          </div>
+                        </div>
+                        <svg class="h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150"
+                          :class="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'rotate-180 text-accent' : ''"
+                          viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
+                        </svg>
+                      </button>
+
+                      <div class="border-t border-subtle p-3 space-y-4 sm:p-4 md:border-t-0 md:p-5 md:space-y-5"
+                        :class="[activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden', mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'block' : 'hidden']">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                          <div class="min-w-0">
+                            <h2 class="ui-section-title">Watch-Folder Auto-Processing</h2>
+                            <p class="mt-0.5 text-xs text-ink-secondary">
+                              Attach a saved Batch Template to a watched folder so newly arrived downloads are processed
+                              automatically after settling.
+                            </p>
+                          </div>
+                          <button type="button" @click="openInboxRuleEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
+                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
+                            </svg>
+                            <span>New Rule</span>
+                          </button>
+                        </div>
+
+                        <!-- Watcher Mode Off Warning -->
+                        <div x-show="inboxState && inboxState.watchMode === 'off'"
+                          class="rounded-ui-md border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-warn)]">
+                          Filesystem watcher is currently disabled (<span class="font-mono">WATCH_MODE=off</span>).
+                          Automatic triggers require <span class="font-mono">watch</span> or
+                          <span class="font-mono">poll</span> mode — Dry-Run and Run Now remain available.
+                        </div>
+
+                        <!-- Error Banner -->
+                        <div x-show="inboxState && inboxState.error"
+                          class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+                          x-text="inboxState && inboxState.error"></div>
+
+                        <!-- Loading State -->
+                        <div x-show="inboxState && inboxState.loading && !inboxState.loaded"
+                          class="py-6 text-center text-xs text-ink-secondary">
+                          Loading automation rules…
+                        </div>
+
+                        <!-- Empty State -->
+                        <div x-show="inboxState && inboxState.loaded && (!inboxState.rules || inboxState.rules.length === 0)"
+                          class="rounded-ui-md border border-dashed border-default bg-inset/40 px-4 py-6 text-center space-y-2">
+                          <p class="text-xs font-medium text-ink-primary">No rules configured yet</p>
+                          <p class="mx-auto max-w-md text-xs text-ink-secondary">
+                            Create a rule to watch a dedicated folder (for example <span class="font-mono">/downloads</span>)
+                            and run a saved Batch Template automatically on new files. Pre-existing files in the folder
+                            are safely baselined and skipped until you click Run Now.
+                          </p>
+                        </div>
+
+                        <!-- Rules List -->
+                        <div x-show="inboxState && inboxState.rules && inboxState.rules.length > 0" class="space-y-3">
+                          <template x-for="rule in (inboxState ? inboxState.rules : [])" :key="`inbox-rule-${rule.id}`">
+                            <div class="rounded-ui-md border border-subtle bg-inset/50 p-3.5 space-y-3">
+                              <div class="flex flex-wrap items-start justify-between gap-2.5">
+                                <div class="min-w-0 flex-1 space-y-1">
+                                  <div class="flex flex-wrap items-center gap-2">
+                                    <span class="h-2 w-2 shrink-0 rounded-full"
+                                      :class="rule.enabled ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
+                                      aria-hidden="true"></span>
+                                    <p class="truncate text-xs font-semibold text-ink-primary" x-text="rule.name"></p>
+                                    <span class="ui-tag font-mono text-[11px]"
+                                      x-text="rule.include_subfolders ? `${rule.folder_path}/**` : rule.folder_path"></span>
+                                    <span x-show="!rule.enabled" class="ui-status ui-status-warn text-[11px]">Paused</span>
+                                  </div>
+                                  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-secondary">
+                                    <span>Template: <span class="font-medium text-ink-primary" x-text="rule.template_name"></span></span>
+                                    <span aria-hidden="true">•</span>
+                                    <span class="font-mono text-[11px]"
+                                      x-text="inboxRuleEffectiveSummary(rule).label"></span>
+                                    <span x-show="inboxRuleEffectiveSummary(rule).isOverride"
+                                      class="ui-tag text-[11px]">Custom output</span>
+                                    <span x-show="inboxRuleEffectiveSummary(rule).deleteOriginal"
+                                      class="ui-status ui-status-warn text-[11px]">Deletes original</span>
+                                  </div>
+                                </div>
+
+                                <!-- Enable / Pause Toggle -->
+                                <label class="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+                                  <span x-text="rule.enabled ? 'Active' : 'Paused'"></span>
+                                  <input type="checkbox" :checked="rule.enabled"
+                                    @change="toggleInboxRuleEnabled(rule)"
+                                    :aria-label="`Toggle automation rule ${rule.name}`"
+                                    class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                                </label>
+                              </div>
+
+                              <!-- Stats & Metadata Row -->
+                              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5">
+                                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
+                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.queued) || 0} queued`"></span>
+                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.skipped) || 0} skipped`"></span>
+                                  <span x-show="rule.stats && rule.stats.conflict > 0"
+                                    class="ui-status ui-status-warn ui-num"
+                                    x-text="`${rule.stats.conflict} conflict`"></span>
+                                  <span class="font-mono text-ink-muted"
+                                    x-text="`Settle ${rule.min_settle_sec}s · ${rule.collision_policy === 'auto_rename' ? 'Auto-rename' : 'Skip collisions'}`"></span>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <button type="button" @click="openInboxRuleDryRun(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Dry-Run</button>
+                                  <button type="button" @click="openInboxRuleRunsModal(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Activity</button>
+                                  <button type="button" @click="openInboxRuleEditor(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Edit</button>
+                                  <button type="button" @click="requestDeleteInboxRule(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary text-[var(--color-status-err)]">Delete</button>
+                                </div>
+                              </div>
+                            </div>
+                          </template>
                         </div>
                       </div>
                     </div>
@@ -7209,6 +7489,20 @@
               </path>
             </svg>
             <span>Batch Process Folder…</span>
+          </span>
+        </button>
+
+        <!-- Folder-only Watch-Folder Auto-Processing (Inbox Rule) -->
+        <button type="button" role="menuitem" x-show="contextMenu && contextMenu.kind === 'folder'"
+          @click="runContextMenuAction('inbox_rule')" class="ui-menu-item">
+          <span class="flex items-center gap-2.5">
+            <svg class="h-4 w-4 shrink-0 text-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z">
+              </path>
+            </svg>
+            <span
+              x-text="contextMenu && contextMenu.folder && inboxRuleForFolder(contextMenu.folder.path) && !inboxRuleForFolder(contextMenu.folder.path).inherited ? 'Edit Auto-Process Rule…' : 'Auto-Process Rule…'"></span>
           </span>
         </button>
 
@@ -10579,6 +10873,817 @@
                 class="ui-btn ui-btn-primary px-5"
                 x-text="batchModal.submitting ? 'Queuing…' : `Queue ${batchSelectedEnqueueIds.length} ${batchSelectedEnqueueIds.length === 1 ? 'Job' : 'Jobs'}`"></button>
             </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19: Inbox Rule Editor Modal (Create / Edit Watch-Folder Rule) -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="inboxRuleModal"
+      class="fixed inset-0 z-[55] flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-label="Configure Auto-Process Rule">
+      <div x-show="inboxRuleModal" x-transition.opacity @click="closeInboxRuleModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="inboxRuleModal">
+        <div x-show="inboxRuleModal" x-transition class="ui-sheet relative z-10 flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold text-ink-primary"
+                x-text="inboxRuleModal.id !== null ? 'Edit Rule' : 'New Rule'"></h3>
+              <p class="mt-0.5 text-xs text-ink-secondary">
+                Automatically queue newly settled media files with a saved Batch Template.
+              </p>
+            </div>
+            <button type="button" @click="closeInboxRuleModal()" aria-label="Close rule editor"
+              class="ui-icon-btn h-8 w-8 shrink-0">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Body -->
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4 sm:px-6">
+            <!-- Error Alert -->
+            <div x-show="inboxRuleModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+              x-text="inboxRuleModal.error"></div>
+
+            <!-- Rule Name -->
+            <div class="space-y-1.5">
+              <label for="inbox-rule-name" class="block text-xs font-medium text-ink-primary">Rule Name</label>
+              <input id="inbox-rule-name" type="text" x-model="inboxRuleModal.name" maxlength="120"
+                placeholder="e.g. Downloads to Movies"
+                class="ui-input w-full text-xs" />
+            </div>
+
+            <!-- Watched Folder -->
+            <div class="space-y-1.5">
+              <label class="block text-xs font-medium text-ink-primary">Watched Folder</label>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="ui-input flex min-w-0 flex-1 items-center justify-between gap-2 bg-inset font-mono text-xs">
+                  <span class="truncate"
+                    :class="inboxRuleModal.folderPath ? 'text-ink-primary' : 'text-ink-muted'"
+                    x-text="inboxRuleModal.folderPath || 'Select a dedicated subfolder…'"></span>
+                </div>
+                <button type="button" @click="openInboxFolderPicker()" class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">
+                  Choose Folder…
+                </button>
+              </div>
+              <p class="text-[11px] text-ink-muted">
+                Must be a dedicated subfolder inside storage (storage root <span class="font-mono">/</span> is disallowed; one rule per folder).
+              </p>
+              <label class="mt-1 inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+                <input type="checkbox" x-model="inboxRuleModal.includeSubfolders"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                <span>Include nested subfolders</span>
+              </label>
+            </div>
+
+            <!-- Attached Processing Template (with inline + New & Edit shortcuts) -->
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="inbox-rule-template" class="block text-xs font-medium text-ink-primary">Template</label>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" @click="openNewTemplateFromInboxRule()"
+                    class="ui-btn ui-btn-xs ui-btn-secondary">+ New</button>
+                  <button type="button" @click="editSelectedTemplateFromInboxRule()"
+                    :disabled="!selectedInboxTemplate()"
+                    class="ui-btn ui-btn-xs ui-btn-secondary">Edit</button>
+                </div>
+              </div>
+              <template x-if="inboxAvailableTemplates().length > 0">
+                <select id="inbox-rule-template" x-model="inboxRuleModal.templateId" class="ui-select w-full text-xs">
+                  <template x-for="tpl in inboxAvailableTemplates()" :key="`inbox-tpl-${tpl.template_id}`">
+                    <option :value="tpl.template_id" x-text="tpl.name"></option>
+                  </template>
+                </select>
+              </template>
+              <template x-if="inboxAvailableTemplates().length === 0">
+                <div class="rounded-ui-md border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-warn)]">
+                  No saved templates yet. Click <span class="font-semibold">+ New</span> above to create one without leaving this dialog.
+                </div>
+              </template>
+
+              <!-- Live Template Preview Summary -->
+              <template x-if="selectedInboxTemplate()">
+                <div class="rounded-ui-sm border border-subtle bg-inset/60 px-3 py-2 text-xs text-ink-secondary space-y-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <template x-for="(chip, ci) in templateSummaryChips(selectedInboxTemplate())" :key="`rule-tpl-chip-${ci}`">
+                      <span class="text-[11px]"
+                        :title="chip.title || chip.label"
+                        :class="chip.tone === 'warn'
+                          ? 'ui-status ui-status-warn'
+                          : (chip.tone === 'info' ? 'ui-status ui-status-info' : 'ui-tag')"
+                        x-text="chip.label"></span>
+                    </template>
+                  </div>
+                  <p x-show="selectedInboxTemplate().description" class="text-[11px] text-ink-muted"
+                    x-text="selectedInboxTemplate().description"></p>
+                </div>
+              </template>
+            </div>
+
+            <!-- Per-Rule Output Destination (Override Template Output) -->
+            <div class="space-y-2 rounded-ui-md border border-subtle bg-inset/30 p-3.5">
+              <div class="space-y-1">
+                <label for="inbox-rule-output-mode" class="block text-xs font-medium text-ink-primary">
+                  Output Destination
+                </label>
+                <select id="inbox-rule-output-mode" x-model="inboxRuleModal.outputModeOverride"
+                  class="ui-select w-full text-xs">
+                  <option :value="C.INBOX.OUTPUT_MODE_INHERIT">Use template default</option>
+                  <option :value="C.EDITOR.OUTPUT_SAVE_AS">Save to folder</option>
+                  <option :value="C.EDITOR.OUTPUT_REPLACE">Replace in place</option>
+                  <option :value="C.EDITOR.OUTPUT_KEEP_BOTH">Keep both (.remux.mkv)</option>
+                </select>
+                <p class="text-[11px] text-ink-muted">
+                  Override where processed files go so one template can serve multiple folders.
+                </p>
+              </div>
+
+              <!-- Destination Folder Picker & Delete Original (Save to folder mode only) -->
+              <div x-show="inboxRuleModal.outputModeOverride === C.EDITOR.OUTPUT_SAVE_AS" class="space-y-2.5 pt-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="ui-input flex min-w-0 flex-1 items-center justify-between gap-2 bg-inset font-mono text-xs">
+                    <span class="truncate"
+                      :class="inboxRuleModal.destinationFolderOverride ? 'text-ink-primary' : 'text-ink-muted'"
+                      x-text="inboxRuleModal.destinationFolderOverride || 'Choose destination folder…'"></span>
+                  </div>
+                  <button type="button" @click="openInboxDestinationFolderPicker()"
+                    class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">Choose Folder…</button>
+                </div>
+
+                <label class="flex cursor-pointer items-start gap-2.5 rounded-ui-sm border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)]/50 px-3 py-2">
+                  <input type="checkbox" x-model="inboxRuleModal.deleteOriginalOverride"
+                    class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-[var(--color-status-warn)]">Delete original after verified commit</p>
+                    <p class="text-[11px] text-ink-secondary">
+                      Moves processed output into the destination folder and removes the source file once verified.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <!-- Enabled Toggle -->
+            <label class="flex cursor-pointer items-center justify-between gap-3 rounded-ui-sm border border-subtle bg-inset px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-ink-primary">Enable automatic processing</p>
+                <p class="text-[11px] text-ink-muted">Pre-existing files in the folder are baselined and never touched automatically.</p>
+              </div>
+              <input type="checkbox" x-model="inboxRuleModal.enabled"
+                class="h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+            </label>
+
+            <!-- Collapsible Safety & Filters -->
+            <div class="rounded-ui-md border border-subtle bg-inset/30 overflow-hidden">
+              <button type="button" @click="inboxRuleModal.advancedOpen = !inboxRuleModal.advancedOpen"
+                :aria-expanded="inboxRuleModal.advancedOpen ? 'true' : 'false'"
+                class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-ink-primary hover:bg-[var(--color-hover-fill)]">
+                <span>Safety &amp; File Filters</span>
+                <svg class="h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150"
+                  :class="inboxRuleModal.advancedOpen ? 'rotate-180 text-accent' : ''"
+                  viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
+                </svg>
+              </button>
+
+              <div x-show="inboxRuleModal.advancedOpen" class="border-t border-subtle px-3.5 py-3 space-y-3">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <label for="inbox-settle-sec" class="block text-xs font-medium text-ink-secondary">
+                      Settle Delay (seconds)
+                    </label>
+                    <input id="inbox-settle-sec" type="number" min="0" max="3600"
+                      x-model.number="inboxRuleModal.minSettleSec" class="ui-input w-full font-mono text-xs" />
+                    <p class="text-[11px] text-ink-muted">Wait after last write before enqueueing (default 15s).</p>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label for="inbox-min-size" class="block text-xs font-medium text-ink-secondary">
+                      Min File Size (MB)
+                    </label>
+                    <input id="inbox-min-size" type="number" min="0" max="100000"
+                      x-model.number="inboxRuleModal.minFileSizeMb" class="ui-input w-full font-mono text-xs" />
+                    <p class="text-[11px] text-ink-muted">0 accepts all sizes; skip tiny clips if needed.</p>
+                  </div>
+                </div>
+
+                <!-- Collision Policy -->
+                <div class="space-y-1">
+                  <label for="inbox-collision-policy" class="block text-xs font-medium text-ink-secondary">
+                    Destination Collision Policy
+                  </label>
+                  <select id="inbox-collision-policy" x-model="inboxRuleModal.collisionPolicy"
+                    class="ui-select w-full text-xs">
+                    <option value="skip">Skip &amp; log conflict (safest default)</option>
+                    <option value="auto_rename">Auto-rename output (append (2), (3)…)</option>
+                  </select>
+                </div>
+
+                <!-- Extensions -->
+                <div class="space-y-1">
+                  <span class="block text-xs font-medium text-ink-secondary">Match File Types</span>
+                  <div class="flex flex-wrap items-center gap-4 pt-0.5">
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-primary">
+                      <input type="checkbox" x-model="inboxRuleModal.includeMkv"
+                        class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                      <span class="font-mono">.mkv</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-primary">
+                      <input type="checkbox" x-model="inboxRuleModal.includeMp4"
+                        class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                      <span class="font-mono">.mp4</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Exclude Globs -->
+                <div class="space-y-1">
+                  <label for="inbox-exclude-globs" class="block text-xs font-medium text-ink-secondary">
+                    Exclude Filename Patterns (comma-separated)
+                  </label>
+                  <input id="inbox-exclude-globs" type="text" x-model="inboxRuleModal.excludeGlobsText"
+                    placeholder="*sample*, *trailer*"
+                    class="ui-input w-full font-mono text-xs" />
+                  <p class="text-[11px] text-ink-muted">Case-insensitive glob patterns matched against filename.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Footer -->
+          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeInboxRuleModal()" class="ui-btn ui-btn-secondary">Cancel</button>
+            <button type="button" @click="saveInboxRule()" :disabled="!inboxRuleCanSave()"
+              class="ui-btn ui-btn-primary px-5"
+              x-text="inboxRuleModal.submitting ? 'Saving…' : (inboxRuleModal.id !== null ? 'Save Changes' : 'Create Rule')"></button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19: Inbox Rule Dry-Run Preview & Run Now Modal                -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="inboxDryRunModal"
+      class="fixed inset-0 z-[55] flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-label="Automation Rule Dry-Run Preview">
+      <div x-show="inboxDryRunModal" x-transition.opacity @click="closeInboxDryRunModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="inboxDryRunModal">
+        <div x-show="inboxDryRunModal" x-transition class="ui-sheet relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h3 class="truncate text-sm font-semibold text-ink-primary"
+                x-text="`Dry-Run: ${inboxDryRunModal.rule.name}`"></h3>
+              <p class="mt-0.5 truncate font-mono text-xs text-ink-secondary"
+                x-text="`${inboxDryRunModal.rule.folder_path} → ${inboxDryRunModal.rule.template_name}`"></p>
+            </div>
+            <button type="button" @click="closeInboxDryRunModal()" aria-label="Close dry-run preview"
+              class="ui-icon-btn h-8 w-8 shrink-0">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Body -->
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-3.5 sm:px-6">
+            <div x-show="inboxDryRunModal.loading" class="py-8 text-center text-xs text-ink-secondary">
+              Scanning folder against template…
+            </div>
+
+            <div x-show="inboxDryRunModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+              x-text="inboxDryRunModal.error"></div>
+
+            <template x-if="inboxDryRunModal.data && inboxDryRunModal.data.preview">
+              <div class="space-y-3.5">
+                <!-- Summary Chips -->
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="ui-status ui-status-ok ui-num"
+                    x-text="`${inboxDryRunModal.data.preview.enqueue_count || 0} would process`"></span>
+                  <span class="ui-tag ui-num"
+                    x-text="`${(inboxDryRunModal.data.preview.skip_compliant_count || 0) + (inboxDryRunModal.data.preview.skip_active_job_count || 0) + (inboxDryRunModal.data.preview.skip_other_count || 0)} skip`"></span>
+                  <span x-show="(inboxDryRunModal.data.preview.collision_count || 0) > 0"
+                    class="ui-status ui-status-warn ui-num"
+                    x-text="`${inboxDryRunModal.data.preview.collision_count} conflict`"></span>
+                  <span x-show="(inboxDryRunModal.data.filtered_out_count || 0) > 0"
+                    class="ui-tag ui-num"
+                    x-text="`${inboxDryRunModal.data.filtered_out_count} filtered`"></span>
+                </div>
+
+                <!-- Filtered Out Notice -->
+                <div x-show="inboxDryRunModal.data.filtered_out_files && inboxDryRunModal.data.filtered_out_files.length > 0"
+                  class="rounded-ui-sm border border-subtle bg-inset/40 px-3 py-2 text-xs text-ink-secondary">
+                  <span class="font-medium text-ink-primary">Filtered out:</span>
+                  <span class="font-mono text-[11px]"
+                    x-text="inboxDryRunModal.data.filtered_out_files.join(', ')"></span>
+                </div>
+
+                <!-- File Preview Items -->
+                <template x-if="!inboxDryRunModal.data.preview.items || inboxDryRunModal.data.preview.items.length === 0">
+                  <div class="rounded-ui-md border border-dashed border-default bg-inset/30 px-4 py-6 text-center text-xs text-ink-secondary">
+                    No matching media files currently in this folder.
+                  </div>
+                </template>
+
+                <div x-show="inboxDryRunModal.data.preview.items && inboxDryRunModal.data.preview.items.length > 0" class="space-y-2">
+                  <template x-for="item in (inboxDryRunModal.data.preview.items || [])" :key="`dryrun-item-${item.file_id}`">
+                    <div class="rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 space-y-1">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <p class="min-w-0 flex-1 truncate font-mono text-xs text-ink-primary" x-text="item.filename"></p>
+                        <span class="shrink-0 text-[11px]"
+                          :class="item.collision_error
+                            ? 'ui-status ui-status-warn'
+                            : (item.action === 'enqueue' ? 'ui-status ui-status-ok' : 'ui-tag')"
+                          x-text="item.collision_error ? 'Conflict' : (item.action === 'enqueue' ? 'Would Process' : 'Skip')"></span>
+                      </div>
+                      <p class="text-[11px] text-ink-secondary"
+                        x-text="item.collision_error || item.reason || item.output_rel_path || 'Matches template actions'"></p>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Footer -->
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <span class="text-[11px] text-ink-muted">Dry-run is read-only — zero files modified.</span>
+            <div class="flex items-center gap-2">
+              <button type="button" @click="closeInboxDryRunModal()" class="ui-btn ui-btn-secondary">Close</button>
+              <button type="button"
+                @click="executeInboxRuleRunNow(inboxDryRunModal.rule.id)"
+                :disabled="inboxDryRunModal.loading || inboxDryRunModal.running || !inboxDryRunModal.data || !inboxDryRunModal.data.preview || (inboxDryRunModal.data.preview.enqueue_count || 0) === 0"
+                class="ui-btn ui-btn-primary px-4"
+                x-text="inboxDryRunModal.running
+                  ? 'Queuing…'
+                  : `Run Now (${(inboxDryRunModal.data && inboxDryRunModal.data.preview && inboxDryRunModal.data.preview.enqueue_count) || 0})`"></button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19: Inbox Rule Activity Log Modal                             -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="inboxRunsModal"
+      class="fixed inset-0 z-[55] flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-label="Automation Rule Activity Log">
+      <div x-show="inboxRunsModal" x-transition.opacity @click="closeInboxRunsModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="inboxRunsModal">
+        <div x-show="inboxRunsModal" x-transition class="ui-sheet relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h3 class="truncate text-sm font-semibold text-ink-primary"
+                x-text="`Activity Log: ${inboxRunsModal.rule.name}`"></h3>
+              <p class="mt-0.5 truncate font-mono text-xs text-ink-secondary"
+                x-text="`${inboxRunsModal.rule.folder_path} → ${inboxRunsModal.rule.template_name}`"></p>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button type="button" @click="openInboxRuleEditor(inboxRunsModal.rule); closeInboxRunsModal();"
+                class="ui-btn ui-btn-xs ui-btn-secondary">Edit Rule</button>
+              <button type="button" @click="openInboxRuleRunsModal(inboxRunsModal.rule)"
+                class="ui-btn ui-btn-xs ui-btn-secondary">Refresh</button>
+              <button type="button" @click="closeInboxRunsModal()" aria-label="Close activity log"
+                class="ui-icon-btn h-8 w-8">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Body -->
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-2.5 sm:px-6">
+            <div x-show="inboxRunsModal.loading" class="py-8 text-center text-xs text-ink-secondary">
+              Loading activity history…
+            </div>
+
+            <div x-show="inboxRunsModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+              x-text="inboxRunsModal.error"></div>
+
+            <template x-if="!inboxRunsModal.loading && (!inboxRunsModal.runs || inboxRunsModal.runs.length === 0)">
+              <div class="rounded-ui-md border border-dashed border-default bg-inset/30 px-4 py-6 text-center text-xs text-ink-secondary">
+                No automatic or manual evaluations recorded for this rule yet.
+              </div>
+            </template>
+
+            <template x-for="run in (inboxRunsModal.runs || [])" :key="`inbox-run-${run.id}`">
+              <div class="rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 space-y-1">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="min-w-0 flex-1 truncate font-mono text-xs text-ink-primary"
+                    x-text="Fmt.basenameOf(run.filepath)"></p>
+                  <span class="shrink-0 text-[11px]"
+                    :class="inboxOutcomeBadgeClass(run.outcome)"
+                    x-text="inboxOutcomeLabel(run.outcome)"></span>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary">
+                  <span class="min-w-0 truncate" x-text="run.reason || run.filepath"></span>
+                  <span class="shrink-0 font-mono text-ink-muted" x-text="Fmt.formatRelativeTime(run.created_at)"></span>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Footer -->
+          <div class="flex shrink-0 items-center justify-end border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeInboxRunsModal()" class="ui-btn ui-btn-secondary">Close</button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19: Inbox Rule Delete Confirmation Modal                      -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="inboxDeleteModal"
+      class="fixed inset-0 z-[60] flex items-end justify-center p-0 sm:items-center sm:p-4" role="alertdialog"
+      aria-modal="true" aria-label="Confirm Delete Rule">
+      <div x-show="inboxDeleteModal" x-transition.opacity @click="closeInboxDeleteModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="inboxDeleteModal">
+        <div x-show="inboxDeleteModal" x-transition class="ui-sheet relative z-10 w-full max-w-md overflow-hidden">
+          <div class="px-5 py-4 space-y-2 sm:px-6">
+            <h3 class="text-sm font-semibold text-ink-primary">Delete Rule?</h3>
+            <p class="text-xs text-ink-secondary">
+              Stop watching <span class="font-mono text-ink-primary" x-text="inboxDeleteModal.folderPath"></span>
+              with rule <span class="font-semibold text-ink-primary" x-text="inboxDeleteModal.name"></span>?
+              Media files and already-queued jobs are not affected.
+            </p>
+          </div>
+          <div class="flex items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeInboxDeleteModal()" class="ui-btn ui-btn-secondary">Cancel</button>
+            <button type="button" @click="confirmDeleteInboxRule()" :disabled="inboxDeleteModal.submitting"
+              class="ui-btn ui-btn-danger px-4"
+              x-text="inboxDeleteModal.submitting ? 'Deleting…' : 'Delete Rule'"></button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19b: Standalone Template Editor Modal (z-[58], stackable over Rule Editor) -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="templateModal"
+      class="fixed inset-0 z-[58] flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog"
+      aria-modal="true" aria-label="Configure Processing Template">
+      <div x-show="templateModal" x-transition.opacity @click="closeTemplateModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="templateModal">
+        <div x-show="templateModal" x-transition class="ui-sheet relative z-10 flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden">
+          <!-- Header -->
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold text-ink-primary"
+                x-text="templateModal.templateId !== null ? 'Edit Template' : 'New Template'"></h3>
+              <p class="mt-0.5 text-xs text-ink-secondary">
+                Define reusable audio, track, metadata, and output defaults for Batch Studio and Automation.
+              </p>
+            </div>
+            <button type="button" @click="closeTemplateModal()" aria-label="Close template editor"
+              class="ui-icon-btn h-8 w-8 shrink-0">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Body -->
+          <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4 sm:px-6">
+            <!-- Error Alert -->
+            <div x-show="templateModal.error"
+              class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+              x-text="templateModal.error"></div>
+
+            <!-- Name & Description -->
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="space-y-1">
+                <label for="tpl-editor-name" class="block text-xs font-medium text-ink-primary">Template Name</label>
+                <input id="tpl-editor-name" type="text" x-model="templateModal.name" maxlength="80"
+                  placeholder="e.g. Dolby 5.1 + Clean Tags"
+                  class="ui-input w-full text-xs" />
+              </div>
+              <div class="space-y-1">
+                <label for="tpl-editor-desc" class="block text-xs font-medium text-ink-secondary">Description (optional)</label>
+                <input id="tpl-editor-desc" type="text" x-model="templateModal.description" maxlength="200"
+                  placeholder="Short note about what this preset does"
+                  class="ui-input w-full text-xs" />
+              </div>
+            </div>
+
+            <!-- Section Tabs -->
+            <div class="ui-segmented w-full" role="tablist" aria-label="Template rule sections">
+              <button type="button" role="tab" @click="templateModal.activeTab = C.BATCH.TAB_AUDIO"
+                :aria-selected="templateModal.activeTab === C.BATCH.TAB_AUDIO ? 'true' : 'false'"
+                class="ui-segmented-item flex-1 justify-center"
+                :class="templateModal.activeTab === C.BATCH.TAB_AUDIO ? 'ui-segmented-item-active' : ''">
+                Audio &amp; Tracks
+              </button>
+              <button type="button" role="tab" @click="templateModal.activeTab = C.BATCH.TAB_METADATA"
+                :aria-selected="templateModal.activeTab === C.BATCH.TAB_METADATA ? 'true' : 'false'"
+                class="ui-segmented-item flex-1 justify-center"
+                :class="templateModal.activeTab === C.BATCH.TAB_METADATA ? 'ui-segmented-item-active' : ''">
+                Metadata
+              </button>
+              <button type="button" role="tab" @click="templateModal.activeTab = C.BATCH.TAB_OUTPUT"
+                :aria-selected="templateModal.activeTab === C.BATCH.TAB_OUTPUT ? 'true' : 'false'"
+                class="ui-segmented-item flex-1 justify-center"
+                :class="templateModal.activeTab === C.BATCH.TAB_OUTPUT ? 'ui-segmented-item-active' : ''">
+                Default Output
+              </button>
+            </div>
+
+            <!-- Tab 1: Audio & Tracks -->
+            <div x-show="templateModal.activeTab === C.BATCH.TAB_AUDIO" class="space-y-4">
+              <!-- Audio Conversion -->
+              <div class="rounded-ui-md border border-subtle bg-inset/40 p-3.5 space-y-3">
+                <label class="flex cursor-pointer items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-ink-primary">Add / Convert Audio Track</p>
+                    <p class="text-[11px] text-ink-muted">Generate a compatible surround or stereo track automatically.</p>
+                  </div>
+                  <input type="checkbox" x-model="templateModal.rule.audio.enabled"
+                    class="h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+                </label>
+
+                <div x-show="templateModal.rule.audio.enabled" class="space-y-3 border-t border-subtle pt-3">
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div class="space-y-1">
+                      <label for="tpl-audio-codec" class="block text-xs font-medium text-ink-secondary">Target Codec</label>
+                      <select id="tpl-audio-codec" x-model="templateModal.rule.audio.target_codec"
+                        @change="onTemplateCodecChange()" class="ui-select w-full font-mono text-xs">
+                        <option value="eac3">E-AC-3 (Dolby Digital Plus)</option>
+                        <option value="ac3">AC-3 (Dolby Digital)</option>
+                        <option value="aac">AAC</option>
+                        <option value="opus">Opus</option>
+                        <option value="flac">FLAC (Lossless)</option>
+                      </select>
+                    </div>
+                    <div x-show="templateAudioApplyToOptions().length > 0" class="space-y-1">
+                      <label for="tpl-audio-match" class="block text-xs font-medium text-ink-secondary">Apply When</label>
+                      <select id="tpl-audio-match" x-model="templateModal.rule.audio.match_condition"
+                        class="ui-select w-full text-xs">
+                        <template x-for="opt in templateAudioApplyToOptions()" :key="`tpl-am-${opt.value}`">
+                          <option :value="opt.value" x-text="opt.label"></option>
+                        </template>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div x-show="templateBitrateOptions().length > 0" class="space-y-1">
+                    <label for="tpl-audio-bitrate" class="block text-xs font-medium text-ink-secondary">Bitrate</label>
+                    <select id="tpl-audio-bitrate" x-model="templateModal.rule.audio.bitrate"
+                      class="ui-select w-full font-mono text-xs">
+                      <template x-for="br in templateBitrateOptions()" :key="`tpl-br-${br}`">
+                        <option :value="br" x-text="br"></option>
+                      </template>
+                    </select>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-primary">
+                    <label class="inline-flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" x-model="templateModal.rule.audio.set_as_default"
+                        class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                      <span>Set as default track</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" x-model="templateModal.rule.audio.drop_source_track"
+                        class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                      <span>Drop source track</span>
+                    </label>
+                    <label x-show="templateAudioSupportsDolbySkip()" class="inline-flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" x-model="templateModal.rule.audio.accept_existing_dolby"
+                        class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                      <span>Skip if Dolby already exists</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Track & Language Filtering -->
+              <div class="rounded-ui-md border border-subtle bg-inset/40 p-3.5 space-y-3">
+                <p class="text-xs font-medium text-ink-primary">Track &amp; Language Rules</p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <label for="tpl-keep-audio" class="block text-xs font-medium text-ink-secondary">Keep Audio Tracks</label>
+                    <select id="tpl-keep-audio" x-model="templateModal.rule.track_filter.keep_audio_mode"
+                      class="ui-select w-full text-xs">
+                      <option value="all">Keep all audio tracks</option>
+                      <option value="preferred_only">Keep selected languages only</option>
+                    </select>
+                  </div>
+                  <div x-show="templateModal.rule.track_filter.keep_audio_mode === 'preferred_only'" class="space-y-1">
+                    <label for="tpl-audio-langs" class="block text-xs font-medium text-ink-secondary">Audio Languages (ISO codes)</label>
+                    <input id="tpl-audio-langs" type="text" x-model="templateModal.keepAudioLangsText"
+                      placeholder="eng, hin, jpn" class="ui-input w-full font-mono text-xs" />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <label for="tpl-keep-subs" class="block text-xs font-medium text-ink-secondary">Keep Subtitles</label>
+                    <select id="tpl-keep-subs" x-model="templateModal.rule.track_filter.keep_subtitle_mode"
+                      class="ui-select w-full text-xs">
+                      <option value="all">Keep all subtitles</option>
+                      <option value="preferred_only">Keep selected languages only</option>
+                      <option value="none">Remove all subtitles</option>
+                    </select>
+                  </div>
+                  <div x-show="templateModal.rule.track_filter.keep_subtitle_mode === 'preferred_only'" class="space-y-1">
+                    <label for="tpl-sub-langs" class="block text-xs font-medium text-ink-secondary">Subtitle Languages (ISO codes)</label>
+                    <input id="tpl-sub-langs" type="text" x-model="templateModal.keepSubLangsText"
+                      placeholder="eng, hin" class="ui-input w-full font-mono text-xs" />
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-primary">
+                  <label class="inline-flex cursor-pointer items-center gap-2">
+                    <input type="checkbox" x-model="templateModal.rule.track_filter.retag_und_audio_to_preferred"
+                      class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                    <span>Retag untagged (und) audio</span>
+                  </label>
+                  <input x-show="templateModal.rule.track_filter.retag_und_audio_to_preferred"
+                    type="text" x-model="templateModal.rule.track_filter.retag_und_target_language"
+                    maxlength="16" placeholder="eng" aria-label="Target language for untagged audio"
+                    class="ui-input w-20 font-mono text-xs" />
+                  <label x-show="templateModal.rule.track_filter.keep_subtitle_mode !== 'none'"
+                    class="inline-flex cursor-pointer items-center gap-2">
+                    <input type="checkbox" x-model="templateModal.rule.track_filter.convert_styled_subs_to_srt"
+                      class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                    <span>Convert ASS/SSA subtitles to SRT</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Metadata & Cleanup -->
+            <div x-show="templateModal.activeTab === C.BATCH.TAB_METADATA" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Clear container title</span>
+                <input type="checkbox"
+                  :checked="templateModal.rule.container.title_action === C.BATCH.TITLE_ACTION_CLEAR"
+                  @change="templateModal.rule.container.title_action = $event.target.checked ? C.BATCH.TITLE_ACTION_CLEAR : C.BATCH.TITLE_ACTION_KEEP"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Strip global tags</span>
+                <input type="checkbox" x-model="templateModal.rule.container.strip_global_tags"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Strip track tags</span>
+                <input type="checkbox" x-model="templateModal.rule.container.strip_track_tags"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Strip attachments</span>
+                <input type="checkbox" x-model="templateModal.rule.container.strip_attachments"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Strip chapters</span>
+                <input type="checkbox" x-model="templateModal.rule.container.strip_chapters"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
+                <span>Smart Fill track names</span>
+                <input type="checkbox" x-model="templateModal.rule.container.smart_fill_track_names"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary sm:col-span-2">
+                <span>Rebuild MKV container even if already compliant</span>
+                <input type="checkbox" x-model="templateModal.rule.container.rebuild_container"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+            </div>
+
+            <!-- Tab 3: Default Output -->
+            <div x-show="templateModal.activeTab === C.BATCH.TAB_OUTPUT" class="space-y-4">
+              <div class="rounded-ui-md border border-subtle bg-inset/40 p-3.5 space-y-3">
+                <div class="space-y-1">
+                  <label for="tpl-output-mode" class="block text-xs font-medium text-ink-primary">Default Output Mode</label>
+                  <select id="tpl-output-mode" x-model="templateModal.rule.output_mode"
+                    class="ui-select w-full text-xs">
+                    <option :value="C.EDITOR.OUTPUT_REPLACE">Replace in place</option>
+                    <option :value="C.EDITOR.OUTPUT_KEEP_BOTH">Keep both (.remux.mkv)</option>
+                    <option :value="C.EDITOR.OUTPUT_SAVE_AS">Save to folder</option>
+                  </select>
+                  <p class="text-[11px] text-ink-muted">
+                    Automation rules can inherit this default or override the destination per watched folder.
+                  </p>
+                </div>
+
+                <div x-show="templateModal.rule.output_mode === C.EDITOR.OUTPUT_SAVE_AS" class="space-y-2.5 pt-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <div class="ui-input flex min-w-0 flex-1 items-center justify-between gap-2 bg-inset font-mono text-xs">
+                      <span class="truncate"
+                        :class="templateModal.rule.destination_folder ? 'text-ink-primary' : 'text-ink-muted'"
+                        x-text="templateModal.rule.destination_folder || 'Choose default destination folder…'"></span>
+                    </div>
+                    <button type="button" @click="openTemplateDestinationFolderPicker()"
+                      class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">Choose Folder…</button>
+                  </div>
+
+                  <label class="flex cursor-pointer items-start gap-2.5 rounded-ui-sm border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)]/50 px-3 py-2">
+                    <input type="checkbox" x-model="templateModal.rule.delete_original"
+                      class="mt-0.5 h-4 w-4 shrink-0 rounded border-default bg-surface text-accent focus:ring-accent" />
+                    <div class="min-w-0">
+                      <p class="text-xs font-medium text-[var(--color-status-warn)]">Delete original after verified commit</p>
+                      <p class="text-[11px] text-ink-secondary">
+                        Removes the source file only after the output is written and verified.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Optional Rename Pattern -->
+              <div class="rounded-ui-md border border-subtle bg-inset/40 p-3.5 space-y-3">
+                <label class="flex cursor-pointer items-center justify-between gap-3">
+                  <span class="text-xs font-medium text-ink-primary">Enable Batch Filename Pattern</span>
+                  <input type="checkbox" x-model="templateModal.rule.rename.enabled"
+                    class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                </label>
+                <div x-show="templateModal.rule.rename.enabled" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div class="space-y-1 sm:col-span-2">
+                    <label for="tpl-rename-pattern" class="block text-xs font-medium text-ink-secondary">Pattern</label>
+                    <input id="tpl-rename-pattern" type="text" x-model="templateModal.rule.rename.pattern"
+                      placeholder="{name}" class="ui-input w-full font-mono text-xs" />
+                  </div>
+                  <div class="space-y-1">
+                    <label for="tpl-rename-start" class="block text-xs font-medium text-ink-secondary">Start #</label>
+                    <input id="tpl-rename-start" type="number" min="0" max="9999"
+                      x-model.number="templateModal.rule.rename.start_number"
+                      class="ui-input w-full font-mono text-xs" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Footer -->
+          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeTemplateModal()" class="ui-btn ui-btn-secondary">Cancel</button>
+            <button type="button" @click="saveTemplate()" :disabled="!templateCanSave()"
+              class="ui-btn ui-btn-primary px-5"
+              x-text="templateModal.submitting ? 'Saving…' : (templateModal.templateId !== null ? 'Save Template' : 'Create Template')"></button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- Phase 19b: Template Delete Confirmation Modal (z-[60])              -->
+    <!-- =================================================================== -->
+    <div x-cloak x-show="templateDeleteModal"
+      class="fixed inset-0 z-[60] flex items-end justify-center p-0 sm:items-center sm:p-4" role="alertdialog"
+      aria-modal="true" aria-label="Confirm Delete Template">
+      <div x-show="templateDeleteModal" x-transition.opacity @click="closeTemplateDeleteModal()"
+        class="fixed inset-0 bg-black/70 backdrop-blur-xs"></div>
+
+      <template x-if="templateDeleteModal">
+        <div x-show="templateDeleteModal" x-transition class="ui-sheet relative z-10 w-full max-w-md overflow-hidden">
+          <div class="px-5 py-4 space-y-2.5 sm:px-6">
+            <h3 class="text-sm font-semibold text-ink-primary">Delete Template?</h3>
+            <p class="text-xs text-ink-secondary">
+              Delete saved template <span class="font-semibold text-ink-primary" x-text="templateDeleteModal.name"></span>?
+              This cannot be undone.
+            </p>
+            <div x-show="templateDeleteModal.attachedRuleNames && templateDeleteModal.attachedRuleNames.length > 0"
+              class="rounded-ui-sm border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3 py-2 text-xs text-[var(--color-status-warn)]">
+              This template is currently used by automation
+              <span x-text="templateDeleteModal.attachedRuleNames.length === 1 ? 'rule' : 'rules'"></span>:
+              <span class="font-semibold" x-text="templateDeleteModal.attachedRuleNames.join(', ')"></span>.
+              Detach or delete those rules first.
+            </div>
+            <div x-show="templateDeleteModal.error"
+              class="rounded-ui-sm border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3 py-2 text-xs text-[var(--color-status-err)]"
+              x-text="templateDeleteModal.error"></div>
+          </div>
+          <div class="flex items-center justify-end gap-2 border-t border-subtle bg-surface px-5 py-3.5 pb-safe-modal sm:px-6">
+            <button type="button" @click="closeTemplateDeleteModal()" class="ui-btn ui-btn-secondary">Cancel</button>
+            <button type="button" @click="confirmDeleteTemplate()"
+              :disabled="templateDeleteModal.submitting || (templateDeleteModal.attachedRuleNames && templateDeleteModal.attachedRuleNames.length > 0)"
+              class="ui-btn ui-btn-danger px-4"
+              x-text="templateDeleteModal.submitting ? 'Deleting…' : 'Delete Template'"></button>
           </div>
         </div>
       </template>

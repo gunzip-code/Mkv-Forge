@@ -189,20 +189,26 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.4" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.20" in html
-        assert "/static/js/api.js?v=0.1.0-p19.15" in html
+        assert "/static/css/app.css?v=0.1.0-p19.6" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.23" in html
+        assert "/static/js/api.js?v=0.1.0-p19.16" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.10" in html
         assert "/static/js/split_join_engine.js?v=0.1.0-p19.2" in html
         assert "/static/js/split_join_controller.js?v=0.1.0-p19.5" in html
         assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
+        assert "/static/js/inbox_controller.js?v=0.1.0-p19.3" in html
+        assert "/static/js/templates_controller.js?v=0.1.0-p19.2" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.23" in html
+        assert "/static/js/app.js?v=0.1.0-p19.26" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
+        assert html.index(
+            "/static/js/inbox_controller.js") < html.index("/static/js/app.js")
+        assert html.index(
+            "/static/js/templates_controller.js") < html.index("/static/js/app.js")
         assert html.index(
             "/static/js/split_join_engine.js") < html.index("/static/js/split_join_controller.js")
         assert html.index(
@@ -719,3 +725,104 @@ class TestIndexHtmlStructure:
         confirm_snippet = html[confirm_idx : confirm_idx + 280]
         assert 'role="alertdialog"' in confirm_snippet
         assert "z-[60]" in confirm_snippet
+
+    def test_phase19_inbox_rules_ui_landmarks(self) -> None:
+        html = _read_index_html()
+        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+
+        # 3 Approved UI Touchpoints:
+        # 1. Settings -> Automation
+        assert "C.SETTINGS_SECTIONS.AUTOMATION" in html
+        assert ">Watch-Folder Auto-Processing</h2>" in html
+        assert "<span>New Rule</span>" in html
+        assert "No rules configured yet" in html
+        assert "New Inbox Rule" not in html
+        assert "No inbox rules configured yet" not in html
+        assert "Automation (Inbox Rules)" not in (INDEX_HTML_PATH.parent / "js" / "constants.js").read_text(encoding="utf-8")
+        assert "openInboxRuleEditor(null)" in html
+        assert "toggleInboxRuleEnabled(rule)" in html
+        assert "openInboxRuleDryRun(rule)" in html
+        assert "openInboxRuleRunsModal(rule)" in html
+        assert "requestDeleteInboxRule(rule)" in html
+
+        # 2. Folder Context Menu
+        assert "runContextMenuAction('inbox_rule')" in html
+
+        # 3. Library Folder Header pill
+        assert "inboxActiveFolderRule()" in html
+
+        # All 4 Inbox Modals with proper z-index layering & ARIA semantics
+        for marker in (
+            'x-show="inboxRuleModal"',
+            'x-show="inboxDryRunModal"',
+            'x-show="inboxRunsModal"',
+        ):
+            idx = html.index(marker)
+            snippet = html[idx : idx + 240]
+            assert "z-[55]" in snippet
+            assert 'role="dialog"' in snippet
+
+        del_idx = html.index('x-show="inboxDeleteModal"')
+        del_snippet = html[del_idx : del_idx + 260]
+        assert 'role="alertdialog"' in del_snippet
+        assert "z-[60]" in del_snippet
+
+        # Guardrail #4 surfaced clearly in UI & app.js folder picker
+        assert "storage root" in html.lower()
+        assert 'folderPickerPurpose === "inbox_folder"' in app_js
+        assert 'folderPickerPurpose === "inbox_dest"' in app_js
+        assert 'folderPickerPurpose === "template_dest"' in app_js
+        assert "...InboxCtrl.createMethods()" in app_js
+        assert "...TemplatesCtrl.createMethods()" in app_js
+
+        # Phase 19b: Standalone Settings -> Templates (under Media & Remuxing) + stacked modal & per-rule output overrides
+        assert "C.SETTINGS_SECTIONS.TEMPLATES" in html
+        assert ">Processing Templates</h2>" in html
+        assert "openNewTemplateFromInboxRule()" in html
+        assert "editSelectedTemplateFromInboxRule()" in html
+        assert "inboxRuleModal.outputModeOverride" in html
+        assert "Use template default" in html
+        assert "Save to folder" in html
+        assert "Replace in place" in html
+        assert "Keep both (.remux.mkv)" in html
+        assert "inboxRuleEffectiveSummary(" in html
+
+        tpl_idx = html.index('x-show="templateModal"')
+        tpl_snippet = html[tpl_idx : tpl_idx + 240]
+        assert "z-[58]" in tpl_snippet
+        assert 'role="dialog"' in tpl_snippet
+
+        tpl_del_idx = html.index('x-show="templateDeleteModal"')
+        tpl_del_snippet = html[tpl_del_idx : tpl_del_idx + 260]
+        assert "z-[60]" in tpl_del_snippet
+        assert 'role="alertdialog"' in tpl_del_snippet
+
+        constants_js = (INDEX_HTML_PATH.parent / "js" / "constants.js").read_text(encoding="utf-8")
+        assert constants_js.index('"inbox_rule_modal"') < constants_js.index('"template_modal"')
+        assert constants_js.index('"template_modal"') < constants_js.index('"template_delete_modal"')
+        assert constants_js.index('"template_delete_modal"') < constants_js.index('"folder_picker"')
+
+        # Schema contract guard: templateModal MUST bind canonical BatchRuleSpec nested fields
+        tpl_modal_html = html[tpl_idx : tpl_del_idx]
+        for expected_binding in (
+            "templateModal.rule.audio.enabled",
+            "templateModal.rule.audio.target_codec",
+            "templateModal.rule.audio.match_condition",
+            "templateModal.rule.audio.bitrate",
+            "templateModal.rule.container.title_action",
+            "templateModal.rule.container.strip_global_tags",
+            "templateModal.rule.container.strip_track_tags",
+            "templateModal.rule.container.strip_attachments",
+            "templateModal.rule.container.strip_chapters",
+            "templateModal.rule.container.smart_fill_track_names",
+            "templateModal.rule.container.rebuild_container",
+            "templateAudioSupportsDolbySkip()",
+        ):
+            assert expected_binding in tpl_modal_html
+        for forbidden_binding in (
+            "templateModal.rule.audio_convert",
+            "templateModal.rule.clear_container_title",
+            "templateModal.rule.strip_global_tags",
+            "templateModal.rule.strip_track_tags",
+        ):
+            assert forbidden_binding not in tpl_modal_html

@@ -318,6 +318,7 @@ class JobWorker:
         self._library_broker = library_broker
         self._user_settings_service = user_settings_service
         self._cancel_grace_sec = cancel_grace_sec
+        self._inbox_service: Any | None = None
 
         self._stop_event = asyncio.Event()
         self._lanes: dict[str, _LaneRuntime] = {
@@ -460,6 +461,44 @@ class JobWorker:
                 removed_uploads,
             )
         return stale_jobs, removed_temps
+
+    def set_inbox_service(self, inbox_service: Any | None) -> None:
+        """Attach InboxRuleService so completed jobs stamp outputs to prevent watch-folder loops."""
+        self._inbox_service = inbox_service
+
+    async def record_failed_automation_job(
+        self,
+        *,
+        filepath: str,
+        config_json: str,
+        error_message: str,
+        stage: str,
+        output_filepath: str | None = None,
+        created_by_name: str,
+    ) -> dict[str, Any]:
+        """Persist a failed Automation entry directly into Jobs History and broadcast terminal SSE."""
+        job_id = str(uuid.uuid4())
+        row = await asyncio.to_thread(
+            self._job_repo.create_failed_job,
+            job_id=job_id,
+            filepath=filepath,
+            config_json=config_json,
+            error_message=error_message,
+            stage=stage,
+            output_filepath=output_filepath,
+            created_by_name=created_by_name,
+        )
+        self._broker.publish_terminal(
+            job_id=job_id,
+            filepath=filepath,
+            status=AppConstants.JOB_STATUS_FAILED,
+            stage=stage,
+            stage_label="Conflict" if stage == AppConstants.INBOX_OUTCOME_CONFLICT else "Failed",
+            percent=0,
+            error_message=error_message,
+            lane=AppConstants.JOB_LANE_MEDIA,
+        )
+        return row
 
     def start(self) -> None:
         """Start background worker loops for all lanes (`media` + `io`)."""
@@ -855,6 +894,15 @@ class JobWorker:
                 )
 
             await progress_persister.close_and_drain()
+            if (
+                self._inbox_service is not None
+                and config.operation != AppConstants.JOB_OP_VERIFY
+                and result.output_rel_filepath
+            ):
+                await self._inbox_service.record_rule_output_fingerprint(
+                    result.output_rel_filepath,
+                    job_id=job_id,
+                )
             await asyncio.to_thread(
                 self._job_repo.mark_completed,
                 job_id,

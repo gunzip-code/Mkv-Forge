@@ -123,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job_repo=job_repo,
         job_worker=job_worker,
         user_settings_service=user_settings_service,
+        scanner=scanner,
     )
     job_worker.set_inbox_service(inbox_service)
     library_watcher = LibraryWatcher(
@@ -171,6 +172,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await job_worker.recover_from_crash()
         job_worker.start()
         library_watcher.start()
+        inbox_service.start_reconciliation_loop()
         maintenance_service.start_scheduler()
         logger.info(
             "Starting %s v%s (storage=%s, data=%s, db=%s, watch=%s)",

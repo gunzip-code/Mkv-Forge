@@ -894,14 +894,18 @@ class JobWorker:
                 )
 
             await progress_persister.close_and_drain()
+            resolved_origin_rule_id: int | None = config.automation_rule_id
             if (
                 self._inbox_service is not None
                 and config.operation != AppConstants.JOB_OP_VERIFY
                 and result.output_rel_filepath
             ):
-                await self._inbox_service.record_rule_output_fingerprint(
-                    result.output_rel_filepath,
-                    job_id=job_id,
+                resolved_origin_rule_id = (
+                    await self._inbox_service.record_rule_output_fingerprint(
+                        result.output_rel_filepath,
+                        job_id=job_id,
+                        origin_rule_id=config.automation_rule_id,
+                    )
                 )
             await asyncio.to_thread(
                 self._job_repo.mark_completed,
@@ -917,6 +921,17 @@ class JobWorker:
                     self._folder_cache.invalidate_folder(
                         extract_folder(result.output_rel_filepath), include_parent=True
                     )
+            if (
+                self._inbox_service is not None
+                and config.operation != AppConstants.JOB_OP_VERIFY
+                and result.output_rel_filepath
+                and resolved_origin_rule_id is not None
+            ):
+                await self._inbox_service.cascade_completed_job_output(
+                    result.output_rel_filepath,
+                    job_id=job_id,
+                    origin_rule_id=resolved_origin_rule_id,
+                )
             self._broker.publish_terminal(
                 job_id=job_id,
                 filepath=rel_filepath,

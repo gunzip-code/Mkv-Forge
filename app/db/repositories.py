@@ -3231,6 +3231,116 @@ class InboxRuleRepository:
                 changed += 1
         return changed
 
+    def list_untracked_ready_media_for_rule(
+        self,
+        *,
+        rule_id: int,
+        folder_path: str,
+        include_subfolders: bool,
+        template_updated_at: str,
+        limit: int = AppConstants.INBOX_RECONCILE_MAX_FILES_PER_RULE,
+    ) -> list[dict[str, Any]]:
+        """Return ready `media_files` in rule scope with NO active fingerprint and NO active job.
+
+        Used by startup & periodic reconciliation sweeps to recover stranded files after
+        restarts, crashes, offline drops, or OS watcher queue overflows without touching
+        baselined, already-processed, or active-job files.
+        """
+        norm = f"/{folder_path.strip('/')}" if folder_path.strip("/") else "/"
+        if norm == "/":
+            return []
+        safe_limit = max(1, int(limit))
+        with self._db.connect() as conn:
+            if not include_subfolders:
+                media_rows = conn.execute(
+                    """
+                    SELECT m.*
+                    FROM media_files m
+                    WHERE m.folder = ?
+                      AND COALESCE(m.scan_status, ?) = ?
+                      AND m.filepath NOT IN (
+                          SELECT filepath FROM jobs WHERE status IN (?, ?)
+                      )
+                    ORDER BY m.mtime ASC, m.id ASC
+                    LIMIT ?
+                    """,
+                    (
+                        norm,
+                        AppConstants.FILE_SCAN_STATUS_READY,
+                        AppConstants.FILE_SCAN_STATUS_READY,
+                        AppConstants.JOB_STATUS_QUEUED,
+                        AppConstants.JOB_STATUS_RUNNING,
+                        safe_limit,
+                    ),
+                ).fetchall()
+            else:
+                escaped = norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                media_rows = conn.execute(
+                    """
+                    SELECT m.*
+                    FROM media_files m
+                    WHERE (m.folder = ? OR m.folder LIKE ? ESCAPE '\\')
+                      AND COALESCE(m.scan_status, ?) = ?
+                      AND m.filepath NOT IN (
+                          SELECT filepath FROM jobs WHERE status IN (?, ?)
+                      )
+                    ORDER BY m.mtime ASC, m.id ASC
+                    LIMIT ?
+                    """,
+                    (
+                        norm,
+                        f"{escaped}/%",
+                        AppConstants.FILE_SCAN_STATUS_READY,
+                        AppConstants.FILE_SCAN_STATUS_READY,
+                        AppConstants.JOB_STATUS_QUEUED,
+                        AppConstants.JOB_STATUS_RUNNING,
+                        safe_limit,
+                    ),
+                ).fetchall()
+
+            if not media_rows:
+                return []
+
+            fp_rows = conn.execute(
+                """
+                SELECT filepath, size_bytes, mtime, template_updated_at, outcome
+                FROM inbox_rule_runs
+                WHERE rule_id = ? AND fingerprint_active = 1
+                """,
+                (int(rule_id),),
+            ).fetchall()
+
+        fingerprints_by_path: dict[str, list[dict[str, Any]]] = {}
+        for r in fp_rows:
+            fingerprints_by_path.setdefault(str(r["filepath"]), []).append(dict(r))
+
+        untracked: list[dict[str, Any]] = []
+        tpl_ts = str(template_updated_at or "")
+        for m in media_rows:
+            m_dict = dict(m)
+            rel_fp = str(m_dict["filepath"])
+            size_now = int(m_dict.get("size_bytes") or 0)
+            mtime_now = float(m_dict.get("mtime") or 0.0)
+            matched = False
+            for fp in fingerprints_by_path.get(rel_fp, ()):
+                if int(fp["size_bytes"]) != size_now:
+                    continue
+                if abs(float(fp["mtime"]) - mtime_now) > AppConstants.MTIME_TOLERANCE_SEC:
+                    continue
+                outcome = str(fp["outcome"])
+                if outcome in (
+                    AppConstants.INBOX_OUTCOME_BASELINE,
+                    AppConstants.INBOX_OUTCOME_OUTPUT,
+                ):
+                    matched = True
+                    break
+                if str(fp.get("template_updated_at") or "") == tpl_ts:
+                    matched = True
+                    break
+            if not matched:
+                untracked.append(m_dict)
+        return untracked
+
     def prune_old_runs(
         self,
         rule_id: int,
@@ -3242,6 +3352,8 @@ class InboxRuleRepository:
         Never deletes:
         - Any `baseline_ignored` or `output_of_rule` row whose filepath is still in `media_files`.
         - The latest run row per `(rule_id, filepath)` for any filepath still in `media_files`.
+        - Any row linked to a currently `queued` or `running` job (preserves origin_rule_id lineage
+          under 200+ file backlogs).
 
         Prunes ONLY:
         1. Superseded older non-protected rows for the same `(rule_id, filepath)`.
@@ -3250,12 +3362,18 @@ class InboxRuleRepository:
         deleted = 0
         with self._db.connect() as conn:
             # 1. Remove superseded older rows for the same (rule_id, filepath) while preserving
-            #    baseline_ignored / output_of_rule for still-present files and the newest row per file.
+            #    baseline_ignored / output_of_rule, active jobs, and the newest row per file.
             c1 = conn.execute(
                 """
                 DELETE FROM inbox_rule_runs
                 WHERE rule_id = ?
                   AND outcome NOT IN (?, ?)
+                  AND (
+                      job_id IS NULL
+                      OR job_id NOT IN (
+                          SELECT id FROM jobs WHERE status IN (?, ?)
+                      )
+                  )
                   AND id NOT IN (
                       SELECT MAX(id)
                       FROM inbox_rule_runs
@@ -3267,17 +3385,26 @@ class InboxRuleRepository:
                     int(rule_id),
                     AppConstants.INBOX_OUTCOME_BASELINE,
                     AppConstants.INBOX_OUTCOME_OUTPUT,
+                    AppConstants.JOB_STATUS_QUEUED,
+                    AppConstants.JOB_STATUS_RUNNING,
                     int(rule_id),
                 ),
             )
             deleted += int(c1.rowcount)
 
             # 2. Remove excess rows ONLY for filepaths that no longer exist in media_files
+            #    and are NOT linked to an active/queued job
             c2 = conn.execute(
                 """
                 DELETE FROM inbox_rule_runs
                 WHERE rule_id = ?
                   AND filepath NOT IN (SELECT filepath FROM media_files)
+                  AND (
+                      job_id IS NULL
+                      OR job_id NOT IN (
+                          SELECT id FROM jobs WHERE status IN (?, ?)
+                      )
+                  )
                   AND id NOT IN (
                       SELECT id
                       FROM inbox_rule_runs
@@ -3286,7 +3413,13 @@ class InboxRuleRepository:
                       LIMIT ?
                   )
                 """,
-                (int(rule_id), int(rule_id), max(1, int(keep_latest))),
+                (
+                    int(rule_id),
+                    AppConstants.JOB_STATUS_QUEUED,
+                    AppConstants.JOB_STATUS_RUNNING,
+                    int(rule_id),
+                    max(1, int(keep_latest)),
+                ),
             )
             deleted += int(c2.rowcount)
         return deleted

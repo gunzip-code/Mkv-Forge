@@ -1317,6 +1317,7 @@ class JobConfig(BaseModel):
     output_path: str | None = None
     delete_original: bool = False
     prefer_instant_edit: bool = True
+    automation_rule_id: int | None = None
 
     @model_validator(mode="after")
     def _validate_save_as_output_path(self) -> "JobConfig":

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
@@ -421,6 +422,7 @@ class InboxRuleService:
         job_repo: JobRepository,
         job_worker: JobWorker,
         user_settings_service: UserSettingsService,
+        scanner: Any | None = None,
     ) -> None:
         self._settings = settings
         self._inbox_repo = inbox_repo
@@ -429,15 +431,72 @@ class InboxRuleService:
         self._job_repo = job_repo
         self._job_worker = job_worker
         self._user_settings_service = user_settings_service
+        self._scanner = scanner
 
         # Guardrail #2: track in-flight (rule_id, rel_filepath) evaluations across settle sleep
         self._inflight_keys: set[tuple[int, str]] = set()
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        # Serialize compile -> output-reservation -> enqueue -> record_run under 100+ file bursts
+        self._eval_lock = asyncio.Lock()
+        self._runs_since_prune: dict[int, int] = {}
+        self._reconcile_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
+    def start_reconciliation_loop(self) -> None:
+        """Start background startup + periodic reconciliation sweep for enabled rules.
+
+        Recovers files stranded across restarts/crashes, offline drops, or OS watcher
+        queue overflows. Only runs when live filesystem watching (`watch` or `poll`) is active.
+        """
+        if self._settings.watch_mode == AppConstants.WATCH_MODE_OFF:
+            return
+        self._stop_event.clear()
+        if self._reconcile_task is not None and not self._reconcile_task.done():
+            return
+        self._reconcile_task = asyncio.create_task(self._reconcile_loop())
+
+    async def _reconcile_loop(self) -> None:
+        try:
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(),
+                    timeout=AppConstants.INBOX_RECONCILE_STARTUP_DELAY_SEC,
+                )
+                return
+            except asyncio.TimeoutError:
+                pass
+
+            while not self._stop_event.is_set():
+                try:
+                    recovered = await self.reconcile_enabled_rules()
+                    if recovered > 0:
+                        logger.info(
+                            "Automation reconciliation recovered %d untracked file(s)",
+                            recovered,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Automation reconciliation sweep failed: %s", exc)
+
+                try:
+                    await asyncio.wait_for(
+                        self._stop_event.wait(),
+                        timeout=AppConstants.INBOX_RECONCILE_INTERVAL_SEC,
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    continue
+        except asyncio.CancelledError:
+            raise
+
     async def shutdown(self) -> None:
-        """Cancel any pending settle-wait tasks cleanly during app shutdown."""
+        """Cancel reconciliation loop and any pending settle-wait tasks cleanly on shutdown."""
         self._stop_event.set()
+        if self._reconcile_task is not None and not self._reconcile_task.done():
+            self._reconcile_task.cancel()
+            await asyncio.gather(self._reconcile_task, return_exceptions=True)
+        self._reconcile_task = None
         for task in list(self._active_tasks):
             if not task.done():
                 task.cancel()
@@ -446,13 +505,29 @@ class InboxRuleService:
             self._active_tasks.clear()
         self._inflight_keys.clear()
 
-    def schedule_file_evaluation(self, media_row: dict[str, Any]) -> None:
-        """Non-blocking entry point invoked by `LibraryWatcher` after probing a settled file."""
+    def schedule_file_evaluation(
+        self,
+        media_row: dict[str, Any],
+        *,
+        skip_settle_wait: bool = False,
+    ) -> None:
+        """Non-blocking entry point invoked by `LibraryWatcher` or post-job cascade."""
         if self._stop_event.is_set() or not media_row:
             return
-        task = asyncio.create_task(self.evaluate_file_for_inbox(media_row))
+        task = asyncio.create_task(
+            self.evaluate_file_for_inbox(media_row, skip_settle_wait=skip_settle_wait)
+        )
         self._active_tasks.add(task)
         task.add_done_callback(self._active_tasks.discard)
+
+    async def _maybe_prune_old_runs(self, rule_id: int, *, force: bool = False) -> None:
+        """Throttle `prune_old_runs()` so 100-file bursts don't run 100 redundant DELETE scans."""
+        next_count = self._runs_since_prune.get(rule_id, 0) + 1
+        if force or next_count >= AppConstants.INBOX_PRUNE_EVERY_N_RUNS:
+            self._runs_since_prune[rule_id] = 0
+            await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
+        else:
+            self._runs_since_prune[rule_id] = next_count
 
     def _compile_single_plan_sync(
         self,
@@ -601,201 +676,288 @@ class InboxRuleService:
             if self._stop_event.is_set():
                 return None
 
-            # Guardrail #2: Re-fetch rule after sleeping — abort if paused or deleted
-            fresh_rule = await asyncio.to_thread(self._inbox_repo.get_by_id, rule_id)
-            if fresh_rule is None:
-                return None
-            if explicit_rule_id is None and not fresh_rule.get("enabled"):
-                logger.info("Inbox rule #%d paused during settle window; skipping %s", rule_id, rel_fp)
-                return None
-            rule = fresh_rule
-
-            # Verify file still exists on disk and remained quiet across settle window
-            try:
-                abs_path = await asyncio.to_thread(
-                    safe_resolve_path, rel_fp, self._settings.storage_dir
-                )
-                st = await asyncio.to_thread(abs_path.stat)
-            except (PathSafetyError, OSError):
-                return None
-
-            if not skip_settle_wait and settle_sec > 0:
-                if (
-                    int(st.st_size) != initial_size
-                    or abs(float(st.st_mtime) - initial_mtime)
-                    > AppConstants.MTIME_TOLERANCE_SEC
-                ):
-                    logger.debug(
-                        "File %s changed during inbox settle window; deferring to next event",
-                        rel_fp,
-                    )
+            # Serialize compile -> output-reservation -> enqueue -> record_run so 100+ file
+            # bursts never race on `auto_rename` output names or cause SQLite lock storms.
+            async with self._eval_lock:
+                if self._stop_event.is_set():
                     return None
 
-            fresh_row = await asyncio.to_thread(
-                self._media_repo.get_by_filepath, rel_fp
-            )
-            if fresh_row is None:
-                return None
-            if (
-                str(fresh_row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
-                != AppConstants.FILE_SCAN_STATUS_READY
-            ):
-                return None
-
-            size_now = int(fresh_row.get("size_bytes") or st.st_size)
-            mtime_now = float(fresh_row.get("mtime") or st.st_mtime)
-            tpl_updated_at = str(rule.get("template_updated_at") or "")
-            filename = str(fresh_row.get("filename") or abs_path.name)
-
-            if not ignore_fingerprint:
-                already_seen = await asyncio.to_thread(
-                    self._inbox_repo.has_recorded_fingerprint,
-                    rule_id=rule_id,
-                    filepath=rel_fp,
-                    size_bytes=size_now,
-                    mtime=mtime_now,
-                    template_updated_at=tpl_updated_at,
-                )
-                if already_seen:
+                # Guardrail #2: Re-fetch rule after sleeping — abort if paused or deleted
+                fresh_rule = await asyncio.to_thread(self._inbox_repo.get_by_id, rule_id)
+                if fresh_rule is None:
                     return None
-
-            # Guardrail #2: Re-check active job lock before compiling/enqueueing
-            active_job = await asyncio.to_thread(
-                self._job_repo.get_active_job_for_filepath, rel_fp
-            )
-            if active_job is not None:
-                return None
-
-            # Check per-rule filters (extensions, min size, exclude globs, .remux.mkv)
-            passed, filter_reason = matches_file_filters(fresh_row, rule)
-            if not passed:
-                await asyncio.to_thread(
-                    self._inbox_repo.record_run,
-                    rule_id=rule_id,
-                    filepath=rel_fp,
-                    filename=filename,
-                    size_bytes=size_now,
-                    mtime=mtime_now,
-                    template_updated_at=tpl_updated_at,
-                    outcome=AppConstants.INBOX_OUTCOME_IGNORED_FILTER,
-                    reason=filter_reason,
-                )
-                await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
-                return AppConstants.INBOX_OUTCOME_IGNORED_FILTER
-
-            created_by = f"{AppConstants.INBOX_CREATED_BY_PREFIX}{rule['name']}"[:120]
-
-            try:
-                base_rule_spec = _parse_template_rule_spec(rule.get("template_rule_json"))
-                rule_spec = resolve_effective_rule_spec(base_rule_spec, rule)
-            except Exception as exc:
-                err_msg = f"Invalid template rule: {exc}"
-                failed_job_id = await self._record_failed_automation_job_log(
-                    filepath=rel_fp,
-                    config_json="{}",
-                    error_message=err_msg,
-                    stage=AppConstants.INBOX_OUTCOME_ERROR,
-                    created_by_name=created_by,
-                )
-                await asyncio.to_thread(
-                    self._inbox_repo.record_run,
-                    rule_id=rule_id,
-                    filepath=rel_fp,
-                    filename=filename,
-                    size_bytes=size_now,
-                    mtime=mtime_now,
-                    template_updated_at=tpl_updated_at,
-                    outcome=AppConstants.INBOX_OUTCOME_ERROR,
-                    reason=err_msg,
-                    job_id=failed_job_id,
-                )
-                return AppConstants.INBOX_OUTCOME_ERROR
-
-            plan = await asyncio.to_thread(
-                self._compile_single_plan_sync, fresh_row, rule, rule_spec
-            )
-            if plan is None:
-                return None
-
-            # Check against pending queued/active job outputs as well as disk files (Eng #2)
-            reserved_now = await asyncio.to_thread(self._collect_reserved_output_paths_sync)
-            if reserved_outputs:
-                reserved_now |= {p.strip().lstrip("/").lower() for p in reserved_outputs if p}
-
-            has_queue_collision = bool(
-                plan.output_rel_path
-                and rule_spec.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS
-                and plan.output_rel_path.strip().lstrip("/").lower() in reserved_now
-            )
-            effective_collision_error = (
-                plan.collision_error
-                or (
-                    f"Destination path already claimed by another queued job: {PurePosixPath(plan.output_rel_path).name}"
-                    if has_queue_collision and plan.output_rel_path
-                    else None
-                )
-            )
-
-            # Handle destination collision with optional auto-rename policy
-            if (
-                effective_collision_error
-                and rule.get("collision_policy") == AppConstants.INBOX_COLLISION_AUTO_RENAME
-                and plan.output_rel_path
-            ):
-                try:
-                    new_rel = await asyncio.to_thread(
-                        compute_unique_auto_rename_output,
-                        plan.output_rel_path,
-                        self._settings.storage_dir,
-                        reserved_rel_paths=reserved_now,
-                    )
-                    new_filename = PurePosixPath(new_rel).name
-                    plan = await asyncio.to_thread(
-                        self._compile_single_plan_sync,
-                        fresh_row,
-                        rule,
-                        rule_spec,
-                        output_filename_override=new_filename,
-                    )
-                    if plan is not None and not plan.collision_error:
-                        effective_collision_error = None
-                        if reserved_outputs is not None:
-                            reserved_outputs.add(new_rel.strip().lstrip("/").lower())
-                except Exception as exc:
-                    logger.warning(
-                        "Inbox auto-rename failed for %s (rule #%d): %s",
-                        rel_fp,
+                if explicit_rule_id is None and not fresh_rule.get("enabled"):
+                    logger.info(
+                        "Inbox rule #%d paused during settle window; skipping %s",
                         rule_id,
-                        exc,
+                        rel_fp,
                     )
+                    return None
+                rule = fresh_rule
+
+                # Verify file still exists on disk and remained quiet across settle window
+                try:
+                    abs_path = await asyncio.to_thread(
+                        safe_resolve_path, rel_fp, self._settings.storage_dir
+                    )
+                    st = await asyncio.to_thread(abs_path.stat)
+                except (PathSafetyError, OSError):
+                    return None
+
+                if not skip_settle_wait and settle_sec > 0:
+                    if (
+                        int(st.st_size) != initial_size
+                        or abs(float(st.st_mtime) - initial_mtime)
+                        > AppConstants.MTIME_TOLERANCE_SEC
+                    ):
+                        logger.debug(
+                            "File %s changed during inbox settle window; deferring to next event",
+                            rel_fp,
+                        )
+                        return None
+
+                fresh_row = await asyncio.to_thread(
+                    self._media_repo.get_by_filepath, rel_fp
+                )
+                if fresh_row is None:
+                    return None
+                if (
+                    str(fresh_row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
+                    != AppConstants.FILE_SCAN_STATUS_READY
+                ):
+                    return None
+
+                size_now = int(fresh_row.get("size_bytes") or st.st_size)
+                mtime_now = float(fresh_row.get("mtime") or st.st_mtime)
+                tpl_updated_at = str(rule.get("template_updated_at") or "")
+                filename = str(fresh_row.get("filename") or abs_path.name)
+
+                if not ignore_fingerprint:
+                    already_seen = await asyncio.to_thread(
+                        self._inbox_repo.has_recorded_fingerprint,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                    )
+                    if already_seen:
+                        return None
+
+                # Guardrail #2: Re-check active job lock before compiling/enqueueing
+                active_job = await asyncio.to_thread(
+                    self._job_repo.get_active_job_for_filepath, rel_fp
+                )
+                if active_job is not None:
+                    return None
+
+                # Check per-rule filters (extensions, min size, exclude globs, .remux.mkv)
+                passed, filter_reason = matches_file_filters(fresh_row, rule)
+                if not passed:
+                    await asyncio.to_thread(
+                        self._inbox_repo.record_run,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        filename=filename,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                        outcome=AppConstants.INBOX_OUTCOME_IGNORED_FILTER,
+                        reason=filter_reason,
+                    )
+                    await self._maybe_prune_old_runs(rule_id)
+                    return AppConstants.INBOX_OUTCOME_IGNORED_FILTER
+
+                created_by = f"{AppConstants.INBOX_CREATED_BY_PREFIX}{rule['name']}"[:120]
+
+                try:
+                    base_rule_spec = _parse_template_rule_spec(rule.get("template_rule_json"))
+                    rule_spec = resolve_effective_rule_spec(base_rule_spec, rule)
+                except Exception as exc:
+                    err_msg = f"Invalid template rule: {exc}"
+                    failed_job_id = await self._record_failed_automation_job_log(
+                        filepath=rel_fp,
+                        config_json="{}",
+                        error_message=err_msg,
+                        stage=AppConstants.INBOX_OUTCOME_ERROR,
+                        created_by_name=created_by,
+                    )
+                    await asyncio.to_thread(
+                        self._inbox_repo.record_run,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        filename=filename,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                        outcome=AppConstants.INBOX_OUTCOME_ERROR,
+                        reason=err_msg,
+                        job_id=failed_job_id,
+                    )
+                    await self._maybe_prune_old_runs(rule_id)
+                    return AppConstants.INBOX_OUTCOME_ERROR
+
+                plan = await asyncio.to_thread(
+                    self._compile_single_plan_sync, fresh_row, rule, rule_spec
+                )
                 if plan is None:
                     return None
 
-            if effective_collision_error:
-                conflict_msg = (
-                    f"Destination conflict: {effective_collision_error} "
-                    f"(remove the existing file and click Run Now on rule {rule['name']!r}, "
-                    "or switch the rule collision policy to Auto-rename)"
+                # Check against pending queued/active job outputs as well as disk files (Eng #2)
+                reserved_now = await asyncio.to_thread(
+                    self._collect_reserved_output_paths_sync
                 )
-                cfg_json = (
-                    plan.job_config.model_dump_json()
-                    if plan.job_config is not None
-                    else json.dumps(
-                        {
-                            "output_mode": rule_spec.output_mode,
-                            "output_path": plan.output_rel_path,
-                            "delete_original": bool(rule_spec.delete_original),
-                        }
+                if reserved_outputs:
+                    reserved_now |= {
+                        p.strip().lstrip("/").lower() for p in reserved_outputs if p
+                    }
+
+                has_queue_collision = bool(
+                    plan.output_rel_path
+                    and rule_spec.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS
+                    and plan.output_rel_path.strip().lstrip("/").lower() in reserved_now
+                )
+                effective_collision_error = (
+                    plan.collision_error
+                    or (
+                        f"Destination path already claimed by another queued job: {PurePosixPath(plan.output_rel_path).name}"
+                        if has_queue_collision and plan.output_rel_path
+                        else None
                     )
                 )
-                failed_job_id = await self._record_failed_automation_job_log(
-                    filepath=rel_fp,
-                    config_json=cfg_json,
-                    error_message=conflict_msg,
-                    stage=AppConstants.INBOX_OUTCOME_CONFLICT,
-                    output_filepath=plan.output_rel_path,
-                    created_by_name=created_by,
+
+                # Handle destination collision with optional auto-rename policy
+                if (
+                    effective_collision_error
+                    and rule.get("collision_policy") == AppConstants.INBOX_COLLISION_AUTO_RENAME
+                    and plan.output_rel_path
+                ):
+                    try:
+                        new_rel = await asyncio.to_thread(
+                            compute_unique_auto_rename_output,
+                            plan.output_rel_path,
+                            self._settings.storage_dir,
+                            reserved_rel_paths=reserved_now,
+                        )
+                        new_filename = PurePosixPath(new_rel).name
+                        plan = await asyncio.to_thread(
+                            self._compile_single_plan_sync,
+                            fresh_row,
+                            rule,
+                            rule_spec,
+                            output_filename_override=new_filename,
+                        )
+                        if plan is not None and not plan.collision_error:
+                            effective_collision_error = None
+                            if reserved_outputs is not None:
+                                reserved_outputs.add(new_rel.strip().lstrip("/").lower())
+                    except Exception as exc:
+                        logger.warning(
+                            "Inbox auto-rename failed for %s (rule #%d): %s",
+                            rel_fp,
+                            rule_id,
+                            exc,
+                        )
+                    if plan is None:
+                        return None
+
+                if effective_collision_error:
+                    conflict_msg = (
+                        f"Destination conflict: {effective_collision_error} "
+                        f"(remove the existing file and click Run Now on rule {rule['name']!r}, "
+                        "or switch the rule collision policy to Auto-rename)"
+                    )
+                    cfg_json = (
+                        plan.job_config.model_dump_json()
+                        if plan.job_config is not None
+                        else json.dumps(
+                            {
+                                "output_mode": rule_spec.output_mode,
+                                "output_path": plan.output_rel_path,
+                                "delete_original": bool(rule_spec.delete_original),
+                            }
+                        )
+                    )
+                    failed_job_id = await self._record_failed_automation_job_log(
+                        filepath=rel_fp,
+                        config_json=cfg_json,
+                        error_message=conflict_msg,
+                        stage=AppConstants.INBOX_OUTCOME_CONFLICT,
+                        output_filepath=plan.output_rel_path,
+                        created_by_name=created_by,
+                    )
+                    await asyncio.to_thread(
+                        self._inbox_repo.record_run,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        filename=filename,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                        outcome=AppConstants.INBOX_OUTCOME_CONFLICT,
+                        reason=effective_collision_error,
+                        job_id=failed_job_id,
+                    )
+                    await self._maybe_prune_old_runs(rule_id)
+                    return AppConstants.INBOX_OUTCOME_CONFLICT
+
+                if plan.action != AppConstants.BATCH_PLAN_ACTION_ENQUEUE:
+                    await asyncio.to_thread(
+                        self._inbox_repo.record_run,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        filename=filename,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                        outcome=AppConstants.INBOX_OUTCOME_SKIPPED,
+                        reason=plan.reason or "Already matches template",
+                    )
+                    await self._maybe_prune_old_runs(rule_id)
+                    return AppConstants.INBOX_OUTCOME_SKIPPED
+
+                if plan.job_config is None:
+                    err_msg = plan.reason or "Unable to compile job"
+                    failed_job_id = await self._record_failed_automation_job_log(
+                        filepath=rel_fp,
+                        config_json="{}",
+                        error_message=err_msg,
+                        stage=AppConstants.INBOX_OUTCOME_ERROR,
+                        created_by_name=created_by,
+                    )
+                    await asyncio.to_thread(
+                        self._inbox_repo.record_run,
+                        rule_id=rule_id,
+                        filepath=rel_fp,
+                        filename=filename,
+                        size_bytes=size_now,
+                        mtime=mtime_now,
+                        template_updated_at=tpl_updated_at,
+                        outcome=AppConstants.INBOX_OUTCOME_ERROR,
+                        reason=err_msg,
+                        job_id=failed_job_id,
+                    )
+                    await self._maybe_prune_old_runs(rule_id)
+                    return AppConstants.INBOX_OUTCOME_ERROR
+
+                # Persist originating rule_id directly on JobConfig so lineage survives
+                # any run-history pruning even under 200+ file backlogs.
+                job_config_with_lineage = plan.job_config.model_copy(
+                    update={"automation_rule_id": rule_id}
                 )
+                try:
+                    job_row = await self._job_worker.enqueue_job(
+                        filepath=rel_fp,
+                        config=job_config_with_lineage,
+                        created_by_user_id=None,
+                        created_by_name=created_by,
+                    )
+                except DuplicateJobError:
+                    return None
+
+                job_id = str(job_row["id"])
+                if reserved_outputs is not None and plan.output_rel_path:
+                    reserved_outputs.add(plan.output_rel_path.strip().lstrip("/").lower())
                 await asyncio.to_thread(
                     self._inbox_repo.record_run,
                     rule_id=rule_id,
@@ -804,87 +966,20 @@ class InboxRuleService:
                     size_bytes=size_now,
                     mtime=mtime_now,
                     template_updated_at=tpl_updated_at,
-                    outcome=AppConstants.INBOX_OUTCOME_CONFLICT,
-                    reason=effective_collision_error,
-                    job_id=failed_job_id,
+                    outcome=AppConstants.INBOX_OUTCOME_QUEUED,
+                    reason=f"Queued job via template {rule['template_name']!r}",
+                    job_id=job_id,
                 )
-                await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
-                return AppConstants.INBOX_OUTCOME_CONFLICT
-
-            if plan.action != AppConstants.BATCH_PLAN_ACTION_ENQUEUE:
-                await asyncio.to_thread(
-                    self._inbox_repo.record_run,
-                    rule_id=rule_id,
-                    filepath=rel_fp,
-                    filename=filename,
-                    size_bytes=size_now,
-                    mtime=mtime_now,
-                    template_updated_at=tpl_updated_at,
-                    outcome=AppConstants.INBOX_OUTCOME_SKIPPED,
-                    reason=plan.reason or "Already matches template",
+                await asyncio.to_thread(self._inbox_repo.touch_last_triggered, rule_id)
+                await self._maybe_prune_old_runs(rule_id)
+                logger.info(
+                    "Inbox rule #%d (%s) queued job %s for %s",
+                    rule_id,
+                    rule["name"],
+                    job_id,
+                    rel_fp,
                 )
-                await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
-                return AppConstants.INBOX_OUTCOME_SKIPPED
-
-            if plan.job_config is None:
-                err_msg = plan.reason or "Unable to compile job"
-                failed_job_id = await self._record_failed_automation_job_log(
-                    filepath=rel_fp,
-                    config_json="{}",
-                    error_message=err_msg,
-                    stage=AppConstants.INBOX_OUTCOME_ERROR,
-                    created_by_name=created_by,
-                )
-                await asyncio.to_thread(
-                    self._inbox_repo.record_run,
-                    rule_id=rule_id,
-                    filepath=rel_fp,
-                    filename=filename,
-                    size_bytes=size_now,
-                    mtime=mtime_now,
-                    template_updated_at=tpl_updated_at,
-                    outcome=AppConstants.INBOX_OUTCOME_ERROR,
-                    reason=err_msg,
-                    job_id=failed_job_id,
-                )
-                await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
-                return AppConstants.INBOX_OUTCOME_ERROR
-
-            try:
-                job_row = await self._job_worker.enqueue_job(
-                    filepath=rel_fp,
-                    config=plan.job_config,
-                    created_by_user_id=None,
-                    created_by_name=created_by,
-                )
-            except DuplicateJobError:
-                return None
-
-            job_id = str(job_row["id"])
-            if reserved_outputs is not None and plan.output_rel_path:
-                reserved_outputs.add(plan.output_rel_path.strip().lstrip("/").lower())
-            await asyncio.to_thread(
-                self._inbox_repo.record_run,
-                rule_id=rule_id,
-                filepath=rel_fp,
-                filename=filename,
-                size_bytes=size_now,
-                mtime=mtime_now,
-                template_updated_at=tpl_updated_at,
-                outcome=AppConstants.INBOX_OUTCOME_QUEUED,
-                reason=f"Queued job via template {rule['template_name']!r}",
-                job_id=job_id,
-            )
-            await asyncio.to_thread(self._inbox_repo.touch_last_triggered, rule_id)
-            await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
-            logger.info(
-                "Inbox rule #%d (%s) queued job %s for %s",
-                rule_id,
-                rule["name"],
-                job_id,
-                rel_fp,
-            )
-            return AppConstants.INBOX_OUTCOME_QUEUED
+                return AppConstants.INBOX_OUTCOME_QUEUED
         finally:
             self._inflight_keys.discard(inflight_key)
 
@@ -893,25 +988,30 @@ class InboxRuleService:
         output_rel_filepath: str | None,
         *,
         job_id: str | None = None,
-    ) -> None:
+        origin_rule_id: int | None = None,
+    ) -> int | None:
         """Stamp committed job output into `inbox_rule_runs` (`output_of_rule`) to prevent loops.
 
         Lock-in #1 (Multi-rule acyclic pipelines):
-        - If `job_id` originated from an Automation rule (`origin_rule_id`), stamp ONLY that
+        - If `job_id` originated from an Automation rule (`resolved_origin_id`), stamp ONLY that
           originating rule when the output falls inside its own watched scope, allowing
           intentional downstream acyclic rules (e.g. `/downloads -> /staging -> /movies`)
           to cascade cleanly.
-        - If `job_id` was a manual/non-automation job (`origin_rule_id is None`), stamp ALL
+        - If `job_id` was a manual/non-automation job (`resolved_origin_id is None`), stamp ALL
           matching watched rules so manual Save As into a watched folder does not loop.
+
+        Returns the resolved originating `rule_id` (or `None` for manual jobs).
         """
+        resolved_origin = (
+            int(origin_rule_id)
+            if origin_rule_id is not None
+            else await asyncio.to_thread(self._inbox_repo.get_rule_id_for_job, job_id)
+        )
         rel_fp = str(output_rel_filepath or "").strip().lstrip("/")
         if not rel_fp:
-            return
+            return resolved_origin
         rules = await asyncio.to_thread(self._inbox_repo.list_rules)
         file_folder = _normalize_display_folder_allow_root(extract_folder(rel_fp))
-        origin_rule_id = await asyncio.to_thread(
-            self._inbox_repo.get_rule_id_for_job, job_id
-        )
         matching_rules = [
             r
             for r in rules
@@ -920,17 +1020,17 @@ class InboxRuleService:
                 str(r["folder_path"]),
                 bool(r.get("include_subfolders")),
             )
-            and (origin_rule_id is None or int(r["id"]) == origin_rule_id)
+            and (resolved_origin is None or int(r["id"]) == resolved_origin)
         ]
         if not matching_rules:
-            return
+            return resolved_origin
         try:
             abs_path = await asyncio.to_thread(
                 safe_resolve_path, rel_fp, self._settings.storage_dir
             )
             st = await asyncio.to_thread(abs_path.stat)
         except (PathSafetyError, OSError):
-            return
+            return resolved_origin
 
         for r in matching_rules:
             await asyncio.to_thread(
@@ -945,6 +1045,175 @@ class InboxRuleService:
                 reason="Output generated by MKV Forge job",
                 job_id=job_id,
             )
+        return resolved_origin
+
+    async def cascade_completed_job_output(
+        self,
+        output_rel_filepath: str | None,
+        *,
+        job_id: str | None = None,
+        origin_rule_id: int | None = None,
+    ) -> bool:
+        """Trigger downstream acyclic rule evaluation after an automation job commits its output.
+
+        Because `LibraryWatcher` intentionally suppresses filesystem events for `output_path`
+        while the originating job is still running, `JobWorker` invokes this immediately after
+        `mark_completed()` so multi-stage pipelines (e.g. `IN -> Staging -> OUT`) cascade
+        reliably without waiting on OS watcher echoes or redundant settle delays.
+        """
+        if self._stop_event.is_set():
+            return False
+        resolved_origin = (
+            int(origin_rule_id)
+            if origin_rule_id is not None
+            else await asyncio.to_thread(self._inbox_repo.get_rule_id_for_job, job_id)
+        )
+        # Never cascade manual (non-automation) jobs into watch rules
+        if resolved_origin is None:
+            return False
+
+        rel_fp = str(output_rel_filepath or "").strip().lstrip("/")
+        if not rel_fp:
+            return False
+
+        enabled_rules = await asyncio.to_thread(
+            self._inbox_repo.list_rules, enabled_only=True
+        )
+        downstream = find_matching_rule(rel_fp, enabled_rules)
+        if downstream is None or int(downstream["id"]) == resolved_origin:
+            return False
+
+        media_row = await asyncio.to_thread(self._media_repo.get_by_filepath, rel_fp)
+        if media_row is None:
+            return False
+        if (
+            str(media_row.get("scan_status") or AppConstants.FILE_SCAN_STATUS_READY)
+            != AppConstants.FILE_SCAN_STATUS_READY
+        ):
+            return False
+
+        logger.info(
+            "Cascading completed job %s output %s from rule #%d to downstream rule #%d (%s)",
+            job_id,
+            rel_fp,
+            resolved_origin,
+            int(downstream["id"]),
+            downstream["name"],
+        )
+        self.schedule_file_evaluation(media_row, skip_settle_wait=True)
+        return True
+
+    async def reconcile_enabled_rules(
+        self,
+        *,
+        skip_settle_wait: bool = False,
+    ) -> int:
+        """Recover untracked files in enabled watched folders after restarts or watcher drops.
+
+        1. If a scanner is wired, discovers any settled on-disk media files that arrived while
+           offline (never indexed into `media_files` yet) and probes them with low I/O priority.
+        2. Queries `media_files` inside each enabled rule's scope for ready files that have
+           neither an active fingerprint nor an active job, then evaluates aged files directly
+           and schedules brand-new files with their normal `min_settle_sec` window.
+
+        Returns the number of files newly processed or scheduled during this sweep.
+        """
+        if self._stop_event.is_set():
+            return 0
+        enabled_rules = await asyncio.to_thread(
+            self._inbox_repo.list_rules, enabled_only=True
+        )
+        if not enabled_rules:
+            return 0
+
+        now = time.time()
+        handled = 0
+
+        # Step 1: Discover unindexed offline-arrived files on disk (when scanner is available)
+        if self._scanner is not None:
+            for rule in enabled_rules:
+                if self._stop_event.is_set():
+                    return handled
+                rule_id = int(rule["id"])
+                min_age = max(
+                    float(self._settings.watch_debounce_sec),
+                    float(rule.get("min_settle_sec") or 0),
+                )
+                disk_files = await asyncio.to_thread(
+                    scan_disk_baseline_files_sync,
+                    str(rule["folder_path"]),
+                    self._settings.storage_dir,
+                    include_subfolders=bool(rule.get("include_subfolders")),
+                )
+                if not disk_files:
+                    continue
+                indexed_rows = await asyncio.to_thread(
+                    self._media_repo.list_by_folder_scope,
+                    str(rule["folder_path"]),
+                    include_subfolders=bool(rule.get("include_subfolders")),
+                    limit=AppConstants.BATCH_MAX_FILES_PER_REQUEST,
+                )
+                indexed_paths = {str(r["filepath"]) for r in indexed_rows}
+                for entry in disk_files:
+                    if self._stop_event.is_set():
+                        return handled
+                    rel_fp = str(entry["filepath"])
+                    if rel_fp in indexed_paths:
+                        continue
+                    matched = find_matching_rule(rel_fp, enabled_rules)
+                    if matched is None or int(matched["id"]) != rule_id:
+                        continue
+                    age_sec = now - float(entry.get("mtime") or 0.0)
+                    if not skip_settle_wait and age_sec < min_age:
+                        continue
+                    try:
+                        await self._scanner.probe_single_file(
+                            rel_fp, low_io_priority=True
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "Reconciliation skipped probing %s: %s", rel_fp, exc
+                        )
+
+        # Step 2: Evaluate ready indexed files that have no active fingerprint & no active job
+        for rule in enabled_rules:
+            if self._stop_event.is_set():
+                return handled
+            rule_id = int(rule["id"])
+            settle_sec = int(rule.get("min_settle_sec") or 0)
+            untracked = await asyncio.to_thread(
+                self._inbox_repo.list_untracked_ready_media_for_rule,
+                rule_id=rule_id,
+                folder_path=str(rule["folder_path"]),
+                include_subfolders=bool(rule.get("include_subfolders")),
+                template_updated_at=str(rule.get("template_updated_at") or ""),
+            )
+            for row in untracked:
+                if self._stop_event.is_set():
+                    return handled
+                rel_fp = str(row.get("filepath") or "").strip().lstrip("/")
+                if not rel_fp:
+                    continue
+                # Enforce deepest-prefix rule ownership across overlapping rules
+                matched = find_matching_rule(rel_fp, enabled_rules)
+                if matched is None or int(matched["id"]) != rule_id:
+                    continue
+                if (rule_id, rel_fp) in self._inflight_keys:
+                    continue
+                age_sec = time.time() - float(row.get("mtime") or 0.0)
+                if skip_settle_wait or settle_sec <= 0 or age_sec >= float(settle_sec):
+                    outcome = await self.evaluate_file_for_inbox(
+                        row,
+                        skip_settle_wait=True,
+                        explicit_rule_id=rule_id,
+                    )
+                    if outcome is not None:
+                        handled += 1
+                else:
+                    self.schedule_file_evaluation(row, skip_settle_wait=False)
+                    handled += 1
+
+        return handled
 
     async def dry_run_rule(self, rule_id: int) -> InboxRuleDryRunResponse:
         """Run a zero-side-effect dry-run preview of `rule_id` against current folder files."""
@@ -1091,6 +1360,9 @@ class InboxRuleService:
                 conflicts += 1
             elif outcome == AppConstants.INBOX_OUTCOME_IGNORED_FILTER:
                 filtered_out += 1
+
+        if enqueued or skipped or conflicts or filtered_out:
+            await self._maybe_prune_old_runs(rule_id, force=True)
 
         return InboxRuleRunNowResponse(
             rule_id=rule_id,

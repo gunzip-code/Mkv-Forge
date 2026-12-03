@@ -947,3 +947,173 @@ class TestInboxRulesApiLifecycleAndGuardrails:
         r_after = next(r for r in rules_after if r["id"] == rule_id)
         assert r_after["last_run_filename"] == "BigBuckBunny.mkv"
         assert r_after["last_run_outcome"] == AppConstants.INBOX_OUTCOME_QUEUED
+
+    async def test_real_job_worker_two_stage_pipeline_cascades_despite_watcher_echo_suppression(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+        from app.models.schemas import JobConfig
+        from app.services import job_worker as jw_mod
+        from app.services.mkv_runner import PipelineExecutionResult
+
+        # Replicate the exact 2-stage pipeline:
+        # Rule 1 (To-Staging): /downloads/IN -> /downloads/Staging (Deletes original, Settle 15s)
+        # Rule 2 (FromStaging): /downloads/Staging -> /downloads/OUT (Deletes original, Settle 15s)
+        tid_stage1 = await _create_template_via_api(
+            api_client,
+            name="AAC-EAC3",
+            output_mode="save_as",
+            destination_folder="/downloads/Staging",
+            delete_original=True,
+        )
+        tid_stage2 = await _create_template_via_api(
+            api_client,
+            name="AACToOpus",
+            output_mode="save_as",
+            destination_folder="/downloads/OUT",
+            delete_original=True,
+        )
+        r1_resp = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "To-Staging",
+                "folder_path": "/downloads/IN",
+                "template_id": tid_stage1,
+                "min_settle_sec": 15,
+            },
+        )
+        assert r1_resp.status_code == 201
+        r2_resp = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "FromStaging",
+                "folder_path": "/downloads/Staging",
+                "template_id": tid_stage2,
+                "min_settle_sec": 15,
+            },
+        )
+        assert r2_resp.status_code == 201
+
+        watcher_echo_suppressed: list[str] = []
+
+        async def _fake_pipeline(source_path: Path, config: JobConfig, **kwargs: Any) -> PipelineExecutionResult:
+            out_rel = str(config.output_path or "").strip().lstrip("/")
+            assert out_rel
+            out_abs = test_settings.storage_dir / out_rel
+            out_abs.parent.mkdir(parents=True, exist_ok=True)
+            out_abs.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 1024)
+            st = out_abs.stat()
+
+            # Verify Watcher WOULD suppress this exact output path as an active-job echo!
+            any_running, owned = await api_app.state.library_watcher._is_owned_by_running_job(out_rel)
+            if any_running and owned:
+                watcher_echo_suppressed.append(out_rel)
+
+            # Simulate finalize_remux_output indexing output & deleting original
+            out_folder = f"/{Path(out_rel).parent.as_posix()}"
+            _seed_media_file(
+                api_app,
+                test_settings.storage_dir,
+                rel_filepath=out_rel,
+                folder=out_folder,
+                filename=out_abs.name,
+                size_bytes=st.st_size,
+                mtime=st.st_mtime,
+                container_title="Needs Cleanup",
+            )
+            if config.delete_original and source_path.exists():
+                src_rel = source_path.relative_to(test_settings.storage_dir).as_posix()
+                source_path.unlink(missing_ok=True)
+                api_app.state.media_repo.delete_by_filepaths([src_rel])
+
+            return PipelineExecutionResult(
+                output_path=out_abs,
+                output_rel_filepath=out_rel,
+                mkvmerge_exit_code=0,
+                warnings=[],
+                replaced_mp4_deleted=False,
+            )
+
+        monkeypatch.setattr(jw_mod, "execute_two_stage_pipeline", _fake_pipeline)
+
+        # Start real JobWorker loop (processing jobs sequentially)
+        api_app.state.job_worker.start()
+        try:
+            fid = _seed_media_file(
+                api_app,
+                test_settings.storage_dir,
+                rel_filepath="downloads/IN/BigBuckBunny.mkv",
+                folder="/downloads/IN",
+                filename="BigBuckBunny.mkv",
+                container_title="Needs Cleanup",
+            )
+            row = api_app.state.media_repo.get_by_id(fid)
+            assert (
+                await api_app.state.inbox_service.evaluate_file_for_inbox(
+                    row, skip_settle_wait=True
+                )
+                == AppConstants.INBOX_OUTCOME_QUEUED
+            )
+
+            # Wait up to 3s for BOTH Stage 1 (To-Staging) AND Stage 2 (FromStaging) to finish!
+            # (Stage 2 has min_settle_sec=15, proving internal cascade uses skip_settle_wait=True!)
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while asyncio.get_running_loop().time() < deadline:
+                history = api_app.state.job_repo.list_history()
+                if len(history) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+
+            history = api_app.state.job_repo.list_history()
+            assert len(history) == 2
+            by_creator = {h["created_by_name"]: h for h in history}
+            assert "Auto: To-Staging" in by_creator
+            assert "Auto: FromStaging" in by_creator
+            assert by_creator["Auto: To-Staging"]["status"] == "completed"
+            assert by_creator["Auto: To-Staging"]["output_filepath"] == "downloads/Staging/BigBuckBunny.mkv"
+            assert by_creator["Auto: FromStaging"]["status"] == "completed"
+            assert by_creator["Auto: FromStaging"]["output_filepath"] == "downloads/OUT/BigBuckBunny.mkv"
+
+            # Confirmed watcher echo suppression WAS active during both stages
+            assert "downloads/Staging/BigBuckBunny.mkv" in watcher_echo_suppressed
+
+            # Both rules show queued == 1 in GET /api/inbox-rules
+            rules_now = {r["name"]: r for r in (await api_client.get("/api/inbox-rules")).json()["rules"]}
+            assert rules_now["To-Staging"]["stats"]["queued"] == 1
+            assert rules_now["FromStaging"]["stats"]["queued"] == 1
+
+            # Contrast check: a MANUAL job saving into /downloads/Staging MUST NOT cascade into FromStaging!
+            manual_src_id = _seed_media_file(
+                api_app,
+                test_settings.storage_dir,
+                rel_filepath="movies/ManualClip.mkv",
+                folder="/movies",
+                filename="ManualClip.mkv",
+            )
+            manual_cfg = JobConfig(
+                output_mode="save_as",
+                output_path="downloads/Staging/ManualClip.mkv",
+                delete_original=False,
+            )
+            await api_app.state.job_worker.enqueue_job(
+                filepath="movies/ManualClip.mkv",
+                config=manual_cfg,
+                created_by_name="Admin",
+            )
+            deadline2 = asyncio.get_running_loop().time() + 2.0
+            while asyncio.get_running_loop().time() < deadline2:
+                if len(api_app.state.job_repo.list_history()) >= 3:
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.15)
+
+            # Still only 3 jobs total (Stage 1, Stage 2, Manual) -> FromStaging did NOT pick up ManualClip.mkv!
+            assert len(api_app.state.job_repo.list_history()) == 3
+            assert len(api_app.state.job_repo.list_queued()) == 0
+        finally:
+            await api_app.state.inbox_service.shutdown()
+            await api_app.state.job_worker.shutdown()

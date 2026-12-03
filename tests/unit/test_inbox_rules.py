@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -1793,3 +1794,308 @@ assert.strictEqual(loadedTemplates, true);
             check=False,
         )
         assert proc.returncode == 0, f"Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+class TestMultiRuleScaleAndResilience:
+    """Stress, burst, backlog-pruning, and restart-reconciliation tests (100+ files/day)."""
+
+    @staticmethod
+    def _build_service(tmp_path: Path, *, scanner: Any | None = None):
+        settings = _make_settings(tmp_path)
+        db = DatabaseManager(settings.db_path)
+        db.initialize()
+        media_repo = MediaFileRepository(db)
+        tpl_repo = TemplateRepository(db)
+        job_repo = JobRepository(db)
+        inbox_repo = InboxRuleRepository(db)
+        user_settings = UserSettingsService(AppStateRepository(db))
+
+        counter = {"n": 0}
+
+        async def _fake_enqueue(
+            *, filepath: str, config: Any, created_by_user_id=None, created_by_name=None
+        ):
+            counter["n"] += 1
+            jid = f"job-scale-{counter['n']}"
+            return job_repo.create_job(
+                job_id=jid,
+                filepath=filepath,
+                config_json=config.model_dump_json(),
+                created_by_user_id=created_by_user_id,
+                created_by_name=created_by_name,
+            )
+
+        mock_worker = AsyncMock()
+        mock_worker.enqueue_job = AsyncMock(side_effect=_fake_enqueue)
+        service = InboxRuleService(
+            settings=settings,
+            inbox_repo=inbox_repo,
+            template_repo=tpl_repo,
+            media_repo=media_repo,
+            job_repo=job_repo,
+            job_worker=mock_worker,
+            user_settings_service=user_settings,
+            scanner=scanner,
+        )
+        return settings, media_repo, tpl_repo, job_repo, inbox_repo, service, mock_worker
+
+    @pytest.mark.asyncio
+    async def test_100_file_simultaneous_burst_auto_rename_zero_toctou_and_throttled_pruning(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        settings, media_repo, tpl_repo, job_repo, inbox_repo, service, _ = (
+            self._build_service(tmp_path)
+        )
+        tid = _create_template(
+            tpl_repo,
+            name="ToOut",
+            output_mode="save_as",
+            destination_folder="/out",
+        )
+        rule = inbox_repo.create_rule(
+            name="BurstRule",
+            folder_path="/downloads",
+            include_subfolders=True,
+            template_id=tid,
+            min_settle_sec=0,
+            collision_policy=AppConstants.INBOX_COLLISION_AUTO_RENAME,
+        )
+        rule_id = int(rule["id"])
+
+        # Seed 100 files across 100 subfolders all with the EXACT SAME basename (worst-case burst)
+        rows = [
+            _seed_media_file(
+                media_repo,
+                settings.storage_dir,
+                rel_filepath=f"downloads/sub_{i:03d}/SameName.mkv",
+                folder=f"/downloads/sub_{i:03d}",
+                filename="SameName.mkv",
+            )
+            for i in range(100)
+        ]
+
+        # Count prune_old_runs calls to confirm throttling prevents 100 redundant DELETE scans
+        prune_calls = {"count": 0}
+        real_prune = inbox_repo.prune_old_runs
+
+        def _counting_prune(rid: int, **kwargs: Any) -> int:
+            prune_calls["count"] += 1
+            return real_prune(rid, **kwargs)
+
+        monkeypatch.setattr(inbox_repo, "prune_old_runs", _counting_prune)
+
+        # Fire ALL 100 evaluations simultaneously!
+        outcomes = await asyncio.gather(
+            *(service.evaluate_file_for_inbox(row) for row in rows)
+        )
+        assert all(o == AppConstants.INBOX_OUTCOME_QUEUED for o in outcomes)
+
+        queued_jobs = job_repo.list_queued()
+        assert len(queued_jobs) == 100
+
+        # Every single job MUST have a unique output_path AND persisted automation_rule_id
+        output_paths: list[str] = []
+        for j in queued_jobs:
+            cfg = json.loads(j["config_json"])
+            assert cfg["automation_rule_id"] == rule_id
+            output_paths.append(cfg["output_path"])
+        assert len(set(output_paths)) == 100
+        assert "out/SameName.mkv" in output_paths
+        assert "out/SameName (100).mkv" in output_paths
+
+        # Pruning was throttled (100 / 25 = 4 calls, not 100)
+        expected_prunes = 100 // AppConstants.INBOX_PRUNE_EVERY_N_RUNS
+        assert prune_calls["count"] == expected_prunes
+
+    def test_250_file_backlog_pruning_preserves_active_job_lineage(
+        self, tmp_path: Path
+    ) -> None:
+        settings, media_repo, tpl_repo, job_repo, inbox_repo, _service, _ = (
+            self._build_service(tmp_path)
+        )
+        tid = _create_template(
+            tpl_repo, name="Stage1", output_mode="save_as", destination_folder="/staging"
+        )
+        rule = inbox_repo.create_rule(
+            name="HighVolume", folder_path="/downloads", template_id=tid
+        )
+        rule_id = int(rule["id"])
+
+        # Simulate 250 queued jobs whose source files were already removed from media_files
+        # (exceeding INBOX_RUN_HISTORY_LIMIT = 200)
+        for i in range(1, 251):
+            jid = f"backlog-job-{i}"
+            fp = f"downloads/file_{i:03d}.mkv"
+            job_repo.create_job(job_id=jid, filepath=fp, config_json="{}")
+            inbox_repo.record_run(
+                rule_id=rule_id,
+                filepath=fp,
+                filename=f"file_{i:03d}.mkv",
+                size_bytes=1024,
+                mtime=1700000000.0 + i,
+                template_updated_at="t1",
+                outcome=AppConstants.INBOX_OUTCOME_QUEUED,
+                reason="queued",
+                job_id=jid,
+            )
+
+        # Even with aggressive keep_latest=50, active/queued job #1 MUST NOT be pruned!
+        deleted_active = inbox_repo.prune_old_runs(rule_id, keep_latest=50)
+        assert deleted_active == 0
+        assert inbox_repo.get_rule_id_for_job("backlog-job-1") == rule_id
+
+        # Once jobs complete, excess deleted-file history rows ARE cleanly pruned down to 50
+        for i in range(1, 251):
+            job_repo.mark_completed(
+                f"backlog-job-{i}", output_filepath=f"staging/file_{i:03d}.mkv"
+            )
+        deleted_after = inbox_repo.prune_old_runs(rule_id, keep_latest=50)
+        assert deleted_after == 200
+
+    @pytest.mark.asyncio
+    async def test_reconcile_enabled_rules_recovers_stranded_files_offline_drops_and_is_idempotent(
+        self, tmp_path: Path
+    ) -> None:
+        import time
+
+        # Wire a lightweight fake scanner that indexes newly discovered offline files on disk
+        scanner_calls: list[str] = []
+        holder: dict[str, Any] = {}
+
+        class _FakeScanner:
+            async def probe_single_file(
+                self, rel_fp: str, *, low_io_priority: bool = False
+            ) -> dict[str, Any]:
+                assert low_io_priority is True
+                scanner_calls.append(rel_fp)
+                p = holder["settings"].storage_dir / rel_fp
+                st = p.stat()
+                return _seed_media_file(
+                    holder["media_repo"],
+                    holder["settings"].storage_dir,
+                    rel_filepath=rel_fp,
+                    folder=f"/{Path(rel_fp).parent.as_posix()}",
+                    filename=p.name,
+                    size_bytes=st.st_size,
+                    mtime=st.st_mtime,
+                )
+
+        settings, media_repo, tpl_repo, job_repo, inbox_repo, service, _ = (
+            self._build_service(tmp_path, scanner=_FakeScanner())
+        )
+        holder["settings"] = settings
+        holder["media_repo"] = media_repo
+
+        tid_stage1 = _create_template(
+            tpl_repo, name="ToStaging", output_mode="save_as", destination_folder="/staging"
+        )
+        tid_stage2 = _create_template(
+            tpl_repo, name="ToOut", output_mode="save_as", destination_folder="/out"
+        )
+
+        r_in = inbox_repo.create_rule(
+            name="To-Staging",
+            folder_path="/downloads/IN",
+            template_id=tid_stage1,
+            enabled=True,
+            min_settle_sec=15,
+        )
+        r_stg = inbox_repo.create_rule(
+            name="FromStaging",
+            folder_path="/staging",
+            template_id=tid_stage2,
+            enabled=True,
+            min_settle_sec=15,
+        )
+        inbox_repo.create_rule(
+            name="PausedRule",
+            folder_path="/paused",
+            template_id=tid_stage2,
+            enabled=False,
+            min_settle_sec=0,
+        )
+
+        aged_mtime = time.time() - 600.0
+        fresh_mtime = time.time()
+
+        # 1. 20 aged stranded files in /downloads/IN
+        for i in range(20):
+            _seed_media_file(
+                media_repo,
+                settings.storage_dir,
+                rel_filepath=f"downloads/IN/stranded_in_{i:02d}.mkv",
+                folder="/downloads/IN",
+                filename=f"stranded_in_{i:02d}.mkv",
+                mtime=aged_mtime,
+            )
+
+        # 2. 5 pre-existing baselined files in /downloads/IN -> MUST NOT trigger
+        baseline_rows = [
+            _seed_media_file(
+                media_repo,
+                settings.storage_dir,
+                rel_filepath=f"downloads/IN/base_{i}.mkv",
+                folder="/downloads/IN",
+                filename=f"base_{i}.mkv",
+                mtime=aged_mtime,
+            )
+            for i in range(5)
+        ]
+        inbox_repo.record_baseline_files(
+            int(r_in["id"]), baseline_rows, str(r_in.get("template_updated_at") or "")
+        )
+
+        # 3. 15 aged stranded Stage-1 outputs in /staging -> MUST recover into FromStaging
+        for i in range(15):
+            _seed_media_file(
+                media_repo,
+                settings.storage_dir,
+                rel_filepath=f"staging/stranded_stg_{i:02d}.mkv",
+                folder="/staging",
+                filename=f"stranded_stg_{i:02d}.mkv",
+                mtime=aged_mtime,
+            )
+
+        # 4. 3 files in /paused (paused rule) -> MUST NOT trigger
+        for i in range(3):
+            _seed_media_file(
+                media_repo,
+                settings.storage_dir,
+                rel_filepath=f"paused/p_{i}.mkv",
+                folder="/paused",
+                filename=f"p_{i}.mkv",
+                mtime=aged_mtime,
+            )
+
+        # 5. 1 UNINDEXED offline-arrived file on disk in /downloads/IN (never in media_files yet)
+        offline_disk = settings.storage_dir / "downloads" / "IN" / "offline_arrival.mkv"
+        offline_disk.parent.mkdir(parents=True, exist_ok=True)
+        offline_disk.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 2048)
+        os.utime(offline_disk, (aged_mtime, aged_mtime))
+
+        # 6. 1 brand-new file still inside min_settle_sec -> scheduled async, not rushed
+        _seed_media_file(
+            media_repo,
+            settings.storage_dir,
+            rel_filepath="downloads/IN/just_arrived.mkv",
+            folder="/downloads/IN",
+            filename="just_arrived.mkv",
+            mtime=fresh_mtime,
+        )
+
+        recovered = await service.reconcile_enabled_rules()
+        # 20 stranded IN + 1 offline arrival + 15 stranded Staging + 1 brand-new scheduled = 37
+        assert recovered == 37
+        assert scanner_calls == ["downloads/IN/offline_arrival.mkv"]
+
+        queued_paths = {j["filepath"] for j in job_repo.list_queued()}
+        assert len(queued_paths) == 36  # 20 + 1 offline + 15 staging (just_arrived is sleeping 15s)
+        assert "downloads/IN/offline_arrival.mkv" in queued_paths
+        assert all(not p.startswith("paused/") for p in queued_paths)
+        assert all("base_" not in p for p in queued_paths)
+
+        # Second reconciliation sweep immediately after MUST be 100% idempotent (0 duplicates)!
+        recovered_again = await service.reconcile_enabled_rules()
+        assert recovered_again == 0
+
+        await service.shutdown()

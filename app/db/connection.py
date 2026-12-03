@@ -168,6 +168,25 @@ CREATE INDEX IF NOT EXISTS idx_inbox_runs_lookup
     ON inbox_rule_runs(rule_id, filepath, size_bytes, mtime, template_updated_at);
 CREATE INDEX IF NOT EXISTS idx_inbox_runs_rule_time
     ON inbox_rule_runs(rule_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS media_upload_sessions (
+    session_id TEXT PRIMARY KEY,
+    folder_path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    temp_rel_path TEXT NOT NULL,
+    total_size INTEGER NOT NULL DEFAULT 0,
+    file_mtime INTEGER NOT NULL DEFAULT 0,
+    bytes_received INTEGER NOT NULL DEFAULT 0,
+    conflict_policy TEXT NOT NULL DEFAULT 'auto_rename',
+    created_by_user_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_uploads_resume
+    ON media_upload_sessions(folder_path, filename, total_size, file_mtime);
+CREATE INDEX IF NOT EXISTS idx_media_uploads_updated
+    ON media_upload_sessions(updated_at DESC);
 """
 
 

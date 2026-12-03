@@ -556,9 +556,17 @@ class TestDesignSystemTokensAndPrimitives:
         # 2. Appearance & Display contains only visual items; Library & Explorer contains the 6 file-browser items
         app_sec_start = html.index("<!-- Section 1: Appearance & Display")
         lib_sec_start = html.index("<!-- Section 1a: Library & Explorer -->", app_sec_start)
-        acc_sec_start = html.index("<!-- Section 1b: Account & Sign-In", lib_sec_start)
+        up_sec_start = html.index("<!-- Section 1b: Uploads & Transfers -->", lib_sec_start)
+        acc_sec_start = html.index("<!-- Section 1c: Account & Sign-In", up_sec_start)
         app_sec_block = html[app_sec_start:lib_sec_start]
-        lib_sec_block = html[lib_sec_start:acc_sec_start]
+        lib_sec_block = html[lib_sec_start:up_sec_start]
+        up_sec_block = html[up_sec_start:acc_sec_start]
+
+        assert "Concurrent Uploads" in up_sec_block
+        assert "Chunk Size" in up_sec_block
+        assert "Existing File Policy" in up_sec_block
+        assert "Auto-Open Upload Drawer" in up_sec_block
+        assert "Keep Screen Awake During Uploads" in up_sec_block
 
         assert "Theme Mode" in app_sec_block
         assert "Accent Color" in app_sec_block

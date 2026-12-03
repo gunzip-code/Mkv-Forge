@@ -80,6 +80,8 @@ class MaintenanceService:
         scanner: LibraryScanner,
         library_broker: LibraryEventBroker,
         user_settings_service: UserSettingsService,
+        media_upload_repo: Any | None = None,
+        media_upload_service: Any | None = None,
         scheduler_poll_sec: float = AppConstants.MAINTENANCE_SCHEDULER_POLL_SEC,
     ) -> None:
         self._settings = settings
@@ -90,6 +92,8 @@ class MaintenanceService:
         self._scanner = scanner
         self._library_broker = library_broker
         self._user_settings_service = user_settings_service
+        self._media_upload_repo = media_upload_repo
+        self._media_upload_service = media_upload_service
         self._scheduler_poll_sec = max(0.05, float(scheduler_poll_sec))
 
         self._op_lock = asyncio.Lock()
@@ -184,6 +188,14 @@ class MaintenanceService:
                 storage_folder=storage_scratch_folder,
             ),
         ]
+        active_upload_rel_paths: set[str] = set()
+        if self._media_upload_repo is not None:
+            try:
+                active_upload_rel_paths = self._media_upload_repo.list_all_temp_paths()
+            except Exception:
+                active_upload_rel_paths = set()
+        storage_root_resolved = self._settings.storage_dir.resolve(strict=False)
+
         found: list[tuple[Path, int]] = []
         seen: set[str] = set()
         for base_dir in roots:
@@ -198,6 +210,18 @@ class MaintenanceService:
                     key = str(candidate)
                     if key in seen:
                         continue
+                    # Never delete active/resumable Library upload temp files tracked in SQLite
+                    if active_upload_rel_paths and name.lower().endswith(
+                        AppConstants.MEDIA_UPLOAD_TEMP_SUFFIX.lower()
+                    ):
+                        try:
+                            rel_str = candidate.resolve(strict=False).relative_to(
+                                storage_root_resolved
+                            ).as_posix()
+                            if rel_str in active_upload_rel_paths:
+                                continue
+                        except ValueError:
+                            pass
                     try:
                         if candidate.is_symlink():
                             continue
@@ -306,6 +330,12 @@ class MaintenanceService:
         """Delete orphaned staged uploads older than `min_age_sec` and stray `.mkvforge.*` files."""
         self._ensure_not_busy()
         started = time.perf_counter()
+
+        if self._media_upload_service is not None:
+            try:
+                self._media_upload_service.cleanup_stale_uploads_sync()
+            except Exception:
+                pass
 
         orphans = self._find_orphaned_uploads(min_age_sec=min_age_sec)
         stray_temps = self._find_stray_temp_files()

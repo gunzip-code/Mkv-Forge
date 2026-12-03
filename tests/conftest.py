@@ -55,6 +55,7 @@ async def api_app(test_settings: Settings):
     try:
         yield application
     finally:
+        await application.state.media_upload_service.shutdown()
         await application.state.library_watcher.shutdown()
         application.state.library_broker.close()
         await application.state.job_worker.shutdown()

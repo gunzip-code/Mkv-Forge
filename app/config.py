@@ -519,6 +519,11 @@ class AppConstants:
             "confirm_delete_file",
             "preferred_language",
             "smart_fill_track_format",
+            "upload_max_concurrent",
+            "upload_chunk_size_mb",
+            "upload_conflict_policy",
+            "upload_auto_open_drawer",
+            "upload_keep_screen_awake",
         }
     )
     DEFAULT_THEME_MODE: str = "dark"
@@ -1449,6 +1454,30 @@ class AppConstants:
     SYSTEM_METRICS_SUBPROCESS_TIMEOUT_SEC: float = 2.0
     SYSTEM_METRICS_STATUS_IDLE: str = "idle"
     SYSTEM_METRICS_STATUS_BUSY: str = "busy"
+
+    # Single & Multi-File Library Upload (Same-Directory Resumable Chunked Streaming)
+    HTTP_LOGGER_NAME: str = "app.http"
+    MEDIA_UPLOAD_CHUNK_SIZE_BYTES: int = 16 * 1024 * 1024  # 16 MiB (< Cloudflare 100MB cap)
+    MEDIA_UPLOAD_MAX_CHUNK_BYTES: int = 32 * 1024 * 1024  # Hard server cap per chunk request
+    MEDIA_UPLOAD_STREAM_READ_BYTES: int = 1 * 1024 * 1024  # 1 MiB constant RAM read slice
+    MEDIA_UPLOAD_TEMP_SUFFIX: str = ".mkvforge.upload.tmp"
+    MEDIA_UPLOAD_SESSION_TTL_HOURS: int = 24
+    MEDIA_UPLOAD_FREE_SPACE_BUFFER_BYTES: int = 100 * 1024 * 1024  # 100 MiB safety floor
+    MEDIA_UPLOAD_CONFLICT_AUTO_RENAME: str = "auto_rename"
+    MEDIA_UPLOAD_CONFLICT_SKIP: str = "skip"
+    MEDIA_UPLOAD_CONFLICT_OVERWRITE: str = "overwrite"
+    MEDIA_UPLOAD_ALLOWED_CONFLICT_POLICIES: frozenset[str] = frozenset(
+        {"auto_rename", "skip", "overwrite"}
+    )
+    MEDIA_UPLOAD_MAX_PENDING_LIST: int = 50
+    MEDIA_UPLOAD_MAX_AUTO_RENAME_ATTEMPTS: int = 200
+    DEFAULT_UPLOAD_MAX_CONCURRENT: int = 6
+    ALLOWED_UPLOAD_MAX_CONCURRENT: tuple[int, ...] = (1, 2, 4, 6, 7, 8)
+    DEFAULT_UPLOAD_CHUNK_SIZE_MB: int = 16
+    ALLOWED_UPLOAD_CHUNK_SIZE_MB: tuple[int, ...] = (8, 16, 32)
+    DEFAULT_UPLOAD_CONFLICT_POLICY: str = "auto_rename"
+    DEFAULT_UPLOAD_AUTO_OPEN_DRAWER: bool = True
+    DEFAULT_UPLOAD_KEEP_SCREEN_AWAKE: bool = True
 
 
 @dataclass(frozen=True, slots=True)

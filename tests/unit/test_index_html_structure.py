@@ -189,9 +189,9 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.9" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.25" in html
-        assert "/static/js/api.js?v=0.1.0-p19.17" in html
+        assert "/static/css/app.css?v=0.1.0-p19.11" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.28" in html
+        assert "/static/js/api.js?v=0.1.0-p19.22" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.10" in html
         assert "/static/js/split_join_engine.js?v=0.1.0-p19.2" in html
@@ -201,11 +201,14 @@ class TestIndexHtmlStructure:
         assert "/static/js/inbox_controller.js?v=0.1.0-p19.4" in html
         assert "/static/js/templates_controller.js?v=0.1.0-p19.3" in html
         assert "/static/js/system_metrics_controller.js?v=0.1.0-p19.2" in html
+        assert "/static/js/upload_controller.js?v=0.1.0-p19.5" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.29" in html
+        assert "/static/js/app.js?v=0.1.0-p19.31" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
+        assert html.index(
+            "/static/js/upload_controller.js") < html.index("/static/js/app.js")
         assert html.index(
             "/static/js/system_metrics_controller.js") < html.index("/static/js/app.js")
         assert html.index(
@@ -861,3 +864,59 @@ class TestIndexHtmlStructure:
         assert "Engine Idle" in html
         assert "dash-eng-" in html
         assert "jobs-eng-" in html
+
+    def test_phase19_library_upload_ui_landmarks(self) -> None:
+        html = _read_index_html()
+        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        constants_js = (INDEX_HTML_PATH.parent / "js" / "constants.js").read_text(encoding="utf-8")
+
+        # Controller spread & nav history layer registration
+        assert "...UploadCtrl.createMethods()" in app_js
+        assert 'folderPickerPurpose === "upload_dest"' in app_js
+        assert 'action === "upload_folder"' in app_js
+        assert 'UPLOAD_DRAWER: "upload_drawer"' in constants_js
+        assert "L.UPLOAD_DRAWER" in app_js
+
+        # Hidden native file + recursive folder pickers
+        assert 'id="library-upload-file-input"' in html
+        assert 'id="library-upload-folder-input"' in html
+        assert "webkitdirectory" in html
+
+        # Docked Sidebar Upload Card + Mobile Slim Upload Banner
+        assert "showUploadActivityWidget()" in html
+        assert "openUploadDrawer()" in html
+        assert "Open Upload Drawer →" in html
+
+        # Full-area & per-folder-tile drag-and-drop handlers
+        assert "onLibraryDragEnter($event)" in html
+        assert "onLibraryDrop($event)" in html
+        assert "onFolderTileDragEnter($event, sub.path)" in html
+        assert "onFolderTileDragOver($event, sub.path)" in html
+        assert "onFolderTileDragLeave($event, sub.path)" in html
+        assert "onFolderTileDrop($event, sub.path)" in html
+        assert "uploadDropFolder === sub.path" in html
+
+        # Folder context menu Upload Here action
+        assert "runContextMenuAction('upload_folder')" in html
+        assert "Upload Here…" in html
+
+        # Slide-Over Upload Drawer accessibility, policy selector, interrupted recovery, automation notice
+        drawer_idx = html.index('x-show="uploadDrawerOpen"')
+        drawer_snippet = html[drawer_idx : drawer_idx + 240]
+        assert "z-50" in drawer_snippet
+        assert 'role="dialog"' in drawer_snippet
+        assert 'aria-label="Upload Manager Drawer"' in drawer_snippet
+        assert 'id="upload-conflict-policy"' in html
+        assert "Interrupted Uploads" in html
+        assert "discardPendingMediaUpload(sess.session_id)" in html
+        assert "uploadAutomationRuleForFolder(" in html
+
+        # Uploads & Transfers Settings section under General & Display
+        assert "C.SETTINGS_SECTIONS.UPLOADS_TRANSFERS" in html
+        assert ">Uploads &amp; Transfers</h2>" in html
+        assert "UPLOAD_CONCURRENCY_OPTIONS" in html
+        assert "UPLOAD_CHUNK_SIZE_OPTIONS_MB" in html
+        assert 'id="settings-upload-conflict-policy"' in html
+        assert "upload_auto_open_drawer" in html
+        assert "upload_keep_screen_awake" in html
+        assert "isPlainHttpUploadWarningVisible()" in html

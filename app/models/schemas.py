@@ -527,6 +527,13 @@ class UserSettings(BaseModel):
     default_folder_layout: Literal["list", "grid"] = AppConstants.DEFAULT_FOLDER_LAYOUT  # type: ignore[assignment]
     page_limit: Literal[25, 50, 100] = AppConstants.DEFAULT_SETTINGS_PAGE_LIMIT  # type: ignore[assignment]
 
+    # Uploads & Transfers (Per-User Preferences)
+    upload_max_concurrent: Literal[1, 2, 4, 6, 7, 8] = AppConstants.DEFAULT_UPLOAD_MAX_CONCURRENT  # type: ignore[assignment]
+    upload_chunk_size_mb: Literal[8, 16, 32] = AppConstants.DEFAULT_UPLOAD_CHUNK_SIZE_MB  # type: ignore[assignment]
+    upload_conflict_policy: Literal["auto_rename", "skip", "overwrite"] = AppConstants.DEFAULT_UPLOAD_CONFLICT_POLICY  # type: ignore[assignment]
+    upload_auto_open_drawer: bool = AppConstants.DEFAULT_UPLOAD_AUTO_OPEN_DRAWER
+    upload_keep_screen_awake: bool = AppConstants.DEFAULT_UPLOAD_KEEP_SCREEN_AWAKE
+
     # Processing & Editor Defaults
     default_output_mode: Literal["keep_both", "replace", "save_as"] = AppConstants.DEFAULT_SETTINGS_OUTPUT_MODE  # type: ignore[assignment]
     default_audio_codec: Literal["auto", "eac3", "ac3", "aac", "opus", "flac"] = (
@@ -608,6 +615,11 @@ class UserSettingsUpdate(BaseModel):
     default_library_view: Literal["dir", "list"] | None = None
     default_folder_layout: Literal["list", "grid"] | None = None
     page_limit: Literal[25, 50, 100] | None = None
+    upload_max_concurrent: Literal[1, 2, 4, 6, 7, 8] | None = None
+    upload_chunk_size_mb: Literal[8, 16, 32] | None = None
+    upload_conflict_policy: Literal["auto_rename", "skip", "overwrite"] | None = None
+    upload_auto_open_drawer: bool | None = None
+    upload_keep_screen_awake: bool | None = None
     default_output_mode: Literal["keep_both", "replace", "save_as"] | None = None
     default_audio_codec: Literal["auto", "eac3", "ac3", "aac", "opus", "flac"] | None = None
     default_audio_quality: Literal["high", "balanced", "compact"] | None = None
@@ -2595,6 +2607,87 @@ class SystemMetricsResponse(BaseModel):
     scan_running: bool = False
     scratch: ScratchDiskMetric | None = None
     sampled_at: str
+
+
+class MediaUploadInitRequest(BaseModel):
+    """Request payload for POST /api/uploads/media/init."""
+
+    model_config = ConfigDict(frozen=True)
+
+    folder_path: str = "/"
+    filename: str = Field(..., min_length=1, max_length=255)
+    total_size: int = Field(..., ge=0)
+    file_mtime: int = Field(default=0, ge=0)
+    conflict_policy: Literal["auto_rename", "skip", "overwrite"] = "auto_rename"
+
+
+class MediaUploadInitResponse(BaseModel):
+    """Response payload for POST /api/uploads/media/init."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str | None = None
+    folder_path: str
+    filename: str
+    total_size: int
+    bytes_received: int = 0
+    chunk_size: int = AppConstants.MEDIA_UPLOAD_CHUNK_SIZE_BYTES
+    conflict_policy: Literal["auto_rename", "skip", "overwrite"] = "auto_rename"
+    resumed: bool = False
+    already_exists: bool = False
+    existing_filepath: str | None = None
+
+
+class MediaUploadStatusResponse(BaseModel):
+    """Response payload for GET /api/uploads/media/{id} and PUT /chunk."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str
+    folder_path: str
+    filename: str
+    total_size: int
+    bytes_received: int
+    chunk_size: int = AppConstants.MEDIA_UPLOAD_CHUNK_SIZE_BYTES
+    conflict_policy: Literal["auto_rename", "skip", "overwrite"] = "auto_rename"
+
+
+class MediaUploadCompleteResponse(BaseModel):
+    """Response payload for POST /api/uploads/media/{id}/complete."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str
+    filepath: str
+    folder_path: str
+    filename: str
+    size_bytes: int
+    is_media: bool = False
+    file_id: int | None = None
+    renamed: bool = False
+
+
+class MediaUploadPendingItem(BaseModel):
+    """One interrupted server upload session surfaced for Resume or Discard."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str
+    folder_path: str
+    filename: str
+    total_size: int
+    file_mtime: int
+    bytes_received: int
+    conflict_policy: str
+    updated_at: str
+
+
+class MediaUploadPendingListResponse(BaseModel):
+    """Response payload for GET /api/uploads/media/pending."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sessions: list[MediaUploadPendingItem] = Field(default_factory=list)
 
 
 

@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.auth import router as auth_router
@@ -26,6 +24,7 @@ from app.api.health import router as health_router
 from app.api.inbox import router as inbox_router
 from app.api.jobs import router as jobs_router
 from app.api.maintenance import router as maintenance_router
+from app.api.media_uploads import router as media_uploads_router
 from app.api.scan import router as scan_router
 from app.api.settings import router as settings_router
 from app.api.system_metrics import router as system_metrics_router
@@ -39,12 +38,13 @@ from app.db.repositories import (
     InboxRuleRepository,
     JobRepository,
     MediaFileRepository,
+    MediaUploadRepository,
     TemplateRepository,
 )
-from app.logging_config import (
-    configure_application_logging,
-    format_http_access_log,
-    is_quiet_access_path,
+from app.logging_config import configure_application_logging
+from app.middleware.asgi import (
+    LocalAuthASGIMiddleware,
+    ObservabilityAndCacheASGIMiddleware,
 )
 from app.services.auth_service import AuthService
 from app.services.file_ops_service import FileOpsService
@@ -53,6 +53,7 @@ from app.services.inbox_service import InboxRuleService
 from app.services.job_worker import JobWorker
 from app.services.library_events import LibraryEventBroker
 from app.services.maintenance_service import MaintenanceService
+from app.services.media_upload_service import MediaUploadService
 from app.services.probe_parser import parse_mkvmerge_json
 from app.services.scanner import LibraryScanner
 from app.services.sse_broker import JobSSEBroker
@@ -62,7 +63,6 @@ from app.services.user_settings import UserSettingsService
 from app.services.watcher import LibraryWatcher
 
 logger = logging.getLogger(__name__)
-http_logger = logging.getLogger("app.http")
 
 
 def _configure_logging(log_level: str) -> None:
@@ -82,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     job_repo = JobRepository(db_manager)
     template_repo = TemplateRepository(db_manager)
     inbox_repo = InboxRuleRepository(db_manager)
+    media_upload_repo = MediaUploadRepository(db_manager)
     folder_reconcile_cache = FolderReconcileCache()
     user_settings_service = UserSettingsService(
         state_repo=state_repo,
@@ -137,6 +138,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user_settings_service=user_settings_service,
         inbox_service=inbox_service,
     )
+    media_upload_service = MediaUploadService(
+        settings=resolved_settings,
+        upload_repo=media_upload_repo,
+        media_repo=media_repo,
+        job_repo=job_repo,
+        scanner=scanner,
+        folder_cache=folder_reconcile_cache,
+        library_broker=library_broker,
+        inbox_service=inbox_service,
+    )
     maintenance_service = MaintenanceService(
         settings=resolved_settings,
         db=db_manager,
@@ -146,6 +157,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scanner=scanner,
         library_broker=library_broker,
         user_settings_service=user_settings_service,
+        media_upload_repo=media_upload_repo,
+        media_upload_service=media_upload_service,
     )
     system_metrics_service = SystemMetricsService(
         settings=resolved_settings,
@@ -178,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if backfilled > 0:
             logger.info("Backfilled video_dynamic_range for %d cached media files", backfilled)
         await job_worker.recover_from_crash()
+        await asyncio.to_thread(media_upload_service.cleanup_stale_uploads_sync)
         job_worker.start()
         library_watcher.start()
         inbox_service.start_reconciliation_loop()
@@ -194,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         await maintenance_service.shutdown_scheduler()
+        await media_upload_service.shutdown()
         await library_watcher.shutdown()
         await inbox_service.shutdown()
         library_broker.close()
@@ -216,6 +231,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.template_repo = template_repo
     application.state.inbox_repo = inbox_repo
     application.state.inbox_service = inbox_service
+    application.state.media_upload_repo = media_upload_repo
+    application.state.media_upload_service = media_upload_service
     application.state.scanner = scanner
     application.state.job_broker = job_broker
     application.state.job_worker = job_worker
@@ -235,6 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(events_router)
     application.include_router(settings_router)
     application.include_router(maintenance_router)
+    application.include_router(media_uploads_router)
     application.include_router(uploads_router)
     application.include_router(file_ops_router)
     application.include_router(split_join_router)
@@ -247,117 +265,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(jobs_router)
     application.include_router(tools_router)
 
-    @application.middleware("http")
-    async def local_auth_middleware(request: Request, call_next) -> Response:
-        """Resolve current user and enforce local session cookies ONLY in local auth mode."""
-        raw_path = request.url.path
-        if raw_path.startswith(AppConstants.STATIC_ROUTE_PREFIX) or raw_path in ("/", "/api/health"):
-            return await call_next(request)
-
-        auth_mode = await asyncio.to_thread(auth_service.get_auth_mode)
-        if auth_mode != AppConstants.AUTH_MODE_LOCAL:
-            request.state.current_user = await asyncio.to_thread(
-                auth_service.get_anonymous_user
-            )
-            return await call_next(request)
-
-        # 1. Check API Key header (X-API-Key or Authorization: Bearer <key>)
-        api_key = request.headers.get(AppConstants.AUTH_API_KEY_HEADER)
-        if not api_key:
-            auth_hdr = request.headers.get("authorization", "")
-            if auth_hdr.lower().startswith(AppConstants.AUTH_BEARER_PREFIX):
-                api_key = auth_hdr[len(AppConstants.AUTH_BEARER_PREFIX):].strip()
-
-        if api_key:
-            resolved_key_user = await asyncio.to_thread(
-                auth_service.resolve_api_key_user, api_key
-            )
-            if resolved_key_user is not None:
-                request.state.current_user = resolved_key_user
-                return await call_next(request)
-            return JSONResponse(
-                status_code=AppConstants.HTTP_UNAUTHORIZED,
-                content={"detail": "Invalid or revoked API key"},
-            )
-
-        # 2. Check Local Cookie Session
-        cookie_token = request.cookies.get(AppConstants.AUTH_SESSION_COOKIE_NAME)
-        resolved_user = await asyncio.to_thread(
-            auth_service.resolve_session_user, cookie_token
-        )
-        request.state.current_user = resolved_user
-
-        if raw_path in AppConstants.AUTH_PUBLIC_PATHS or resolved_user is not None:
-            return await call_next(request)
-
-        return JSONResponse(
-            status_code=AppConstants.HTTP_UNAUTHORIZED,
-            content={"detail": "Authentication required"},
-        )
-
-    @application.middleware("http")
-    async def observability_and_cache_middleware(
-        request: Request, call_next
-    ) -> Response:
-        """Emit PII-free local-time HTTP diagnostic logs and revalidate static bundles."""
-        req_id = uuid.uuid4().hex[: AppConstants.LOG_REQUEST_ID_LENGTH]
-        raw_path = request.url.path
-        started = time.perf_counter()
-
-        try:
-            response: Response = await call_next(request)
-        except Exception as exc:
-            duration_ms = (time.perf_counter() - started) * 1000.0
-            route_obj = request.scope.get("route")
-            route_label = getattr(route_obj, "path", None) or (
-                "/static/*" if raw_path.startswith(AppConstants.STATIC_ROUTE_PREFIX) else raw_path
-            )
-            http_logger.error(
-                format_http_access_log(
-                    request_id=req_id,
-                    method=request.method,
-                    route=route_label,
-                    status_code=500,
-                    duration_ms=duration_ms,
-                    query_keys=request.query_params.keys(),
-                    sse_clients=job_broker.subscriber_count,
-                    error_type=type(exc).__name__,
-                )
-            )
-            raise
-
-        duration_ms = (time.perf_counter() - started) * 1000.0
-        if raw_path == "/" or any(
-            raw_path.startswith(prefix)
-            for prefix in AppConstants.STATIC_REVALIDATE_PREFIXES
-        ):
-            response.headers[AppConstants.CACHE_CONTROL_HEADER] = (
-                AppConstants.CACHE_CONTROL_NO_CACHE
-            )
-
-        route_obj = request.scope.get("route")
-        route_label = getattr(route_obj, "path", None) or (
-            "/static/*" if raw_path.startswith(AppConstants.STATIC_ROUTE_PREFIX) else raw_path
-        )
-        msg = format_http_access_log(
-            request_id=req_id,
-            method=request.method,
-            route=route_label,
-            status_code=response.status_code,
-            duration_ms=duration_ms,
-            query_keys=request.query_params.keys(),
-            sse_clients=job_broker.subscriber_count,
-        )
-        if response.status_code >= 500:
-            http_logger.error(msg)
-        elif duration_ms >= AppConstants.LOG_SLOW_REQUEST_MS or response.status_code >= 400:
-            http_logger.warning(msg)
-        elif is_quiet_access_path(raw_path):
-            http_logger.debug(msg)
-        else:
-            http_logger.info(msg)
-
-        return response
+    # Pure ASGI middlewares (outermost added last -> observability wraps local auth)
+    application.add_middleware(
+        LocalAuthASGIMiddleware,
+        auth_service=auth_service,
+    )
+    application.add_middleware(
+        ObservabilityAndCacheASGIMiddleware,
+        job_broker=job_broker,
+    )
 
     if resolved_settings.static_dir.is_dir():
         application.mount(

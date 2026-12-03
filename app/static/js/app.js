@@ -89,6 +89,57 @@
       metricsScratchLabel: () => "",
     }),
   };
+  const UploadCtrl = global.MKVForgeUploadController || {
+    loadConflictPolicyPreference: () => "auto_rename",
+    saveConflictPolicyPreference: () => {},
+    createMethods: () => ({
+      hasActiveMediaUploads: () => false,
+      showUploadActivityWidget: () => false,
+      isPlainHttpUploadWarningVisible: () => false,
+      uploadSummary: () => ({
+        totalCount: 0,
+        activeCount: 0,
+        queuedCount: 0,
+        pausedCount: 0,
+        doneCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        totalBytes: 0,
+        uploadedBytes: 0,
+        percent: 0,
+        speedBps: 0,
+        etaSec: null,
+      }),
+      uploadAutomationRuleForFolder: () => null,
+      formatUploadSpeed: () => "",
+      formatUploadEta: () => "",
+      openUploadDrawer() {},
+      closeUploadDrawer() {
+        this.uploadDrawerOpen = false;
+      },
+      setUploadConflictPolicy() {},
+      openUploadFilePicker() {},
+      onUploadInputChange() {},
+      onLibraryDragEnter() {},
+      onLibraryDragOver() {},
+      onLibraryDragLeave() {},
+      onLibraryDrop() {},
+      onFolderTileDragEnter() {},
+      onFolderTileDragOver() {},
+      onFolderTileDragLeave() {},
+      onFolderTileDrop() {},
+      loadPendingMediaUploads: () => Promise.resolve(),
+      discardPendingMediaUpload: () => Promise.resolve(),
+      pauseUploadItem() {},
+      resumeUploadItem() {},
+      retryUploadItem() {},
+      cancelUploadItem: () => Promise.resolve(),
+      clearFinishedUploads() {},
+      handleUploadNetworkOffline() {},
+      handleUploadNetworkOnline() {},
+      handleUploadAuthExpired() {},
+    }),
+  };
   const FT = global.MKVForgeFolderTree;
   const TS = global.MKVForgeToastStack;
   const NavHistory = global.MKVForgeNavHistory || null;
@@ -779,6 +830,20 @@
       _systemMetricsTimer: null,
       _systemMetricsInFlight: false,
 
+      // Resumable Single, Multi-File & Folder Library Upload state
+      uploadDrawerOpen: false,
+      uploadDragActive: false,
+      uploadDropFolder: null,
+      _uploadDragDepth: 0,
+      _uploadWakeLock: null,
+      uploadState: {
+        targetFolder: "/",
+        conflictPolicy: UploadCtrl.loadConflictPolicyPreference(),
+        items: [],
+        pendingSessions: [],
+        pendingResumeTarget: null,
+      },
+
       // Scan SSE state
       scanTriggering: false,
       scanProgress: {
@@ -963,6 +1028,8 @@
               this.closeAddAudioModal();
             } else if (this.addAudioMenuOpen) {
               this.addAudioMenuOpen = false;
+            } else if (this.uploadDrawerOpen) {
+              this.closeUploadDrawer();
             } else if (this.jobsDrawerOpen) {
               this.closeJobsDrawer();
             } else if (this.route === C.ROUTES.EDITOR) {
@@ -991,11 +1058,21 @@
           }
         });
 
-        window.addEventListener("online", () => {
-          this.handleAppResume({ forceSse: true });
+        window.addEventListener("offline", () => {
+          this.handleUploadNetworkOffline();
         });
 
-        window.addEventListener("beforeunload", () => {
+        window.addEventListener("online", () => {
+          this.handleAppResume({ forceSse: true });
+          this.handleUploadNetworkOnline();
+        });
+
+        window.addEventListener("beforeunload", (event) => {
+          if (this.hasActiveMediaUploads()) {
+            event.preventDefault();
+            event.returnValue = "";
+            return;
+          }
           this._disconnectStreams();
         });
 
@@ -1194,6 +1271,7 @@
         this.loadDashboard();
         this.loadJobs();
         this.loadInboxRules();
+        this.loadPendingMediaUploads();
         this.syncSystemMetricsPolling({ immediate: true });
         if (this.route === C.ROUTES.LIBRARY) {
           this.loadLibrary();
@@ -3703,6 +3781,7 @@
             this.verifyModal ||
             this.isSettingsOpen ||
             this.jobsDrawerOpen ||
+            this.uploadDrawerOpen ||
             this.testMediaModalOpen ||
             this.deleteModal ||
             this.renameModal ||
@@ -3997,6 +4076,7 @@
           active.push(L.SELECTION || "selection");
         }
         if (this.jobsDrawerOpen) active.push(L.JOBS_DRAWER || "jobs_drawer");
+        if (this.uploadDrawerOpen) active.push(L.UPLOAD_DRAWER || "upload_drawer");
         if (this.settingsModalOpen && this.route !== C.ROUTES.SETTINGS) {
           active.push(L.SETTINGS_MODAL || "settings_modal");
         }
@@ -4153,6 +4233,9 @@
             break;
           case L.SETTINGS_MODAL || "settings_modal":
             this.closeSettings();
+            break;
+          case L.UPLOAD_DRAWER || "upload_drawer":
+            this.closeUploadDrawer();
             break;
           case L.JOBS_DRAWER || "jobs_drawer":
             this.closeJobsDrawer();
@@ -4738,6 +4821,7 @@
         }
         this.loadDashboard();
         this.loadJobs();
+        this.loadPendingMediaUploads();
         this.syncSystemMetricsPolling({ immediate: true });
         if (this.route === C.ROUTES.LIBRARY) {
           this.loadLibrary({ preserveSelection: true });
@@ -5341,6 +5425,16 @@
           C.SETTINGS_OPTIONS.PAGE_LIMITS.includes(Number(merged.page_limit))
         ) {
           this.limit = Number(merged.page_limit);
+        }
+        if (this.uploadState && merged.upload_conflict_policy) {
+          this.uploadState.conflictPolicy = merged.upload_conflict_policy;
+          UploadCtrl.saveConflictPolicyPreference(merged.upload_conflict_policy);
+        }
+        if (typeof this._syncUploadWakeLock === "function") {
+          this._syncUploadWakeLock();
+        }
+        if (typeof this._pumpUploadQueue === "function" && this.hasActiveMediaUploads()) {
+          this._pumpUploadQueue();
         }
       },
 
@@ -6207,6 +6301,9 @@
 
       // System & Engine Telemetry controller methods (delegated from system_metrics_controller.js)
       ...SystemMetricsCtrl.createMethods(),
+
+      // Resumable Single, Multi-File & Folder Library Upload controller methods (delegated from upload_controller.js)
+      ...UploadCtrl.createMethods(),
 
       // Editor actions (+ Add Audio dropdown -> Progressive-Disclosure modal -> Inline track)
       _resolveDefaultBitrateForDraft(targetCodec, resolvedChannels) {
@@ -7332,6 +7429,14 @@
           return;
         }
 
+        if (this.folderPickerPurpose === "upload_dest") {
+          const normalized = FT.normalizeFolderPath(chosenPath);
+          this.uploadState.targetFolder = normalized;
+          this.closeFolderPicker();
+          this.openUploadFilePicker(normalized);
+          return;
+        }
+
         if (this.folderPickerPurpose === "inbox_folder") {
           const normalized = FT.normalizeFolderPath(chosenPath);
           if (normalized === C.FOLDER_TREE.ROOT_PATH) {
@@ -7873,7 +7978,9 @@
         }
 
         if (menu.kind === "folder" && menu.folder) {
-          if (action === "batch_folder") {
+          if (action === "upload_folder") {
+            this.openUploadFilePicker(menu.folder.path);
+          } else if (action === "batch_folder") {
             this.openBatchModalForFolder(menu.folder.path);
           } else if (action === "inbox_rule") {
             this.openInboxRuleEditorForFolder(menu.folder.path);

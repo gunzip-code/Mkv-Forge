@@ -1,7 +1,7 @@
 /* Thin HTTP API client and auto-reconnecting SSE manager for MKV Forge. */
 
 (function attachApiClient(global) {
-  const { API, TIMINGS_MS, SCENE_PICKER } = global.MKVForgeConstants;
+  const { API, TIMINGS_MS, SCENE_PICKER, MEDIA_UPLOAD } = global.MKVForgeConstants;
 
   const AUTH_ENDPOINTS_PREFIX = `${API.AUTH}/`;
   let _unauthorizedHandler = null;
@@ -715,6 +715,246 @@
       requestJson(`${API.UPLOADS}/${encodeURIComponent(uploadId)}`, {
         method: "DELETE",
       }),
+    getPendingMediaUploads: () => requestJson(`${API.UPLOADS_MEDIA}/pending`),
+    initMediaUpload: (payload) =>
+      requestJson(`${API.UPLOADS_MEDIA}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      }),
+    getMediaUploadStatus: (sessionId) =>
+      requestJson(`${API.UPLOADS_MEDIA}/${encodeURIComponent(sessionId)}`),
+    completeMediaUpload: (sessionId) =>
+      requestJson(`${API.UPLOADS_MEDIA}/${encodeURIComponent(sessionId)}/complete`, {
+        method: "POST",
+      }),
+    cancelMediaUpload: (sessionId) =>
+      requestJson(`${API.UPLOADS_MEDIA}/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+      }),
+    shouldUseFetchForMediaUpload: (
+      userAgent = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "",
+      hasFetch = typeof fetch === "function"
+    ) => {
+      if (!hasFetch) return false;
+      const ua = String(userAgent || "");
+      // Every browser on iOS / iPadOS (Safari, CriOS, FxiOS, EdgiOS, WKWebView) uses WebKit.
+      if (/iphone|ipad|ipod/i.test(ua)) return true;
+      // macOS / iPadOS desktop-mode Safari uses WebKit without Chrome/Chromium/Edge/Firefox tokens.
+      return (
+        (/safari/i.test(ua) || /applewebkit/i.test(ua)) &&
+        !/chrome|chromium|android|edg|firefox/i.test(ua)
+      );
+    },
+    computeMediaChunkFetchTimeoutMs: (bodySizeBytes) => {
+      const minMs = TIMINGS_MS.MEDIA_UPLOAD_FETCH_MIN_TIMEOUT;
+      const maxMs = TIMINGS_MS.MEDIA_UPLOAD_FETCH_MAX_TIMEOUT;
+      const minRate = MEDIA_UPLOAD.FETCH_MIN_RATE_BYTES_PER_SEC;
+      const size = Math.max(0, Number(bodySizeBytes || 0));
+      const estimatedMs = minRate > 0 ? Math.ceil((size / minRate) * 1000) : minMs;
+      return Math.min(maxMs, Math.max(minMs, estimatedMs));
+    },
+    uploadMediaChunk: (sessionId, offset, body, { onProgress, onXhr } = {}) => {
+      const url = `${API.UPLOADS_MEDIA}/${encodeURIComponent(sessionId)}/chunk?offset=${encodeURIComponent(offset)}`;
+      const bodySize =
+        (body && typeof body.byteLength === "number" ? body.byteLength : null) ??
+        (body && typeof body.size === "number" ? body.size : 0);
+
+      const formatChunkHttpError = (status, payload) => {
+        if (payload && typeof payload.detail === "string" && payload.detail) {
+          return payload.detail;
+        }
+        if (status === 413) {
+          return "Chunk rejected by server/proxy (HTTP 413) — lower Chunk Size in Settings → Uploads & Transfers or raise client_max_body_size in your reverse proxy.";
+        }
+        return `Chunk upload failed (HTTP ${status})`;
+      };
+
+      // Route ALL WebKit browsers (macOS Safari + all iOS/iPadOS browsers) through FetchLoader
+      // to bypass WebKit's XMLHttpRequest + upload.onprogress readyState=3 hang bug.
+      const useFetch = global.MKVForgeApi.shouldUseFetchForMediaUpload();
+
+      if (useFetch) {
+        const fetchTimeoutMs = global.MKVForgeApi.computeMediaChunkFetchTimeoutMs(bodySize);
+        return new Promise((resolve, reject) => {
+          const controller =
+            typeof AbortController === "function" ? new AbortController() : null;
+          let timedOut = false;
+          let abortedByCaller = false;
+          const timerId = controller
+            ? setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+              }, fetchTimeoutMs)
+            : null;
+          if (typeof onXhr === "function" && controller) {
+            onXhr({
+              abort() {
+                abortedByCaller = true;
+                controller.abort();
+              },
+            });
+          }
+
+          fetch(url, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              Accept: "application/json",
+            },
+            body,
+            signal: controller ? controller.signal : undefined,
+          })
+            .then(async (res) => {
+              if (timerId !== null) clearTimeout(timerId);
+              let payload = null;
+              try {
+                payload = JSON.parse((await res.text()) || "null");
+              } catch (_err) {
+                payload = null;
+              }
+              if (res.ok && payload) {
+                if (typeof onProgress === "function") {
+                  onProgress(bodySize, bodySize);
+                }
+                resolve(payload);
+                return;
+              }
+              const err = new Error(formatChunkHttpError(res.status, payload));
+              err.status = res.status;
+              err.payload = payload;
+              reject(err);
+            })
+            .catch((fetchErr) => {
+              if (timerId !== null) clearTimeout(timerId);
+              if (abortedByCaller) {
+                const err = new Error("Upload paused or cancelled.");
+                err.aborted = true;
+                reject(err);
+                return;
+              }
+              if (timedOut) {
+                const err = new Error("Chunk upload timed out.");
+                err.status = 408;
+                err.transient = true;
+                reject(err);
+                return;
+              }
+              const err = new Error(
+                (fetchErr && fetchErr.message) || "Network error while uploading chunk."
+              );
+              err.status = 0;
+              err.transient = true;
+              reject(err);
+            });
+        });
+      }
+
+      // Chromium / Gecko: XMLHttpRequest with intra-chunk progress + inactivity stall watchdog
+      // (resets whenever bytes advance so slow legitimate links never hit a fixed total cap).
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        let settled = false;
+        let stalledOut = false;
+        let lastLoadedBytes = -1;
+        let stallTimerId = null;
+
+        const clearStallTimer = () => {
+          if (stallTimerId !== null) {
+            clearTimeout(stallTimerId);
+            stallTimerId = null;
+          }
+        };
+
+        const armStallTimer = () => {
+          clearStallTimer();
+          stallTimerId = setTimeout(() => {
+            if (settled) return;
+            stalledOut = true;
+            try {
+              xhr.abort();
+            } catch (_err) {
+              // Ignore abort errors on already-closed XHR
+            }
+          }, TIMINGS_MS.MEDIA_UPLOAD_STALL_TIMEOUT);
+        };
+
+        if (typeof onXhr === "function") onXhr(xhr);
+        xhr.open("POST", url, true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("Accept", "application/json");
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt && Number(evt.loaded) > lastLoadedBytes) {
+            lastLoadedBytes = Number(evt.loaded);
+            armStallTimer();
+          }
+          if (typeof onProgress === "function") {
+            onProgress(evt.loaded, evt.total || bodySize || 0);
+          }
+        };
+
+        xhr.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearStallTimer();
+          let payload = null;
+          try {
+            payload = JSON.parse(xhr.responseText || "null");
+          } catch (_err) {
+            payload = null;
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && payload) {
+            resolve(payload);
+            return;
+          }
+          const err = new Error(formatChunkHttpError(xhr.status, payload));
+          err.status = xhr.status;
+          err.payload = payload;
+          reject(err);
+        };
+
+        xhr.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearStallTimer();
+          const err = new Error("Network error while uploading chunk.");
+          err.status = 0;
+          err.transient = true;
+          reject(err);
+        };
+
+        xhr.ontimeout = () => {
+          if (settled) return;
+          settled = true;
+          clearStallTimer();
+          const err = new Error("Chunk upload timed out.");
+          err.status = 408;
+          err.transient = true;
+          reject(err);
+        };
+
+        xhr.onabort = () => {
+          if (settled) return;
+          settled = true;
+          clearStallTimer();
+          if (stalledOut) {
+            const err = new Error("Chunk upload stalled with no progress.");
+            err.status = 408;
+            err.transient = true;
+            reject(err);
+            return;
+          }
+          const err = new Error("Upload paused or cancelled.");
+          err.aborted = true;
+          reject(err);
+        };
+
+        armStallTimer();
+        xhr.send(body);
+      });
+    },
     generateTestMedia: (payload) =>
       requestJson(API.TOOLS_GENERATE_TEST_MEDIA, {
         method: "POST",

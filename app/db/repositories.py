@@ -3425,6 +3425,200 @@ class InboxRuleRepository:
         return deleted
 
 
+class MediaUploadRepository:
+    """SQLite persistence for resumable single/multi-file Library upload sessions."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    def create_session(
+        self,
+        *,
+        session_id: str,
+        folder_path: str,
+        filename: str,
+        temp_rel_path: str,
+        total_size: int,
+        file_mtime: int,
+        conflict_policy: str,
+        created_by_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO media_upload_sessions (
+                    session_id, folder_path, filename, temp_rel_path,
+                    total_size, file_mtime, bytes_received, conflict_policy,
+                    created_by_user_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    folder_path,
+                    filename,
+                    temp_rel_path,
+                    int(total_size),
+                    int(file_mtime),
+                    conflict_policy,
+                    created_by_user_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM media_upload_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def get_by_id(self, session_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM media_upload_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def find_resumable(
+        self,
+        *,
+        folder_path: str,
+        filename: str,
+        total_size: int,
+        file_mtime: int,
+        created_by_user_id: int | None,
+    ) -> dict[str, Any] | None:
+        """Find the newest unfinished session matching `(folder, filename, size, mtime, user)`."""
+        with self._db.connect() as conn:
+            if created_by_user_id is None:
+                row = conn.execute(
+                    """
+                    SELECT *
+                    FROM media_upload_sessions
+                    WHERE folder_path = ?
+                      AND filename = ?
+                      AND total_size = ?
+                      AND file_mtime = ?
+                      AND created_by_user_id IS NULL
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (folder_path, filename, int(total_size), int(file_mtime)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT *
+                    FROM media_upload_sessions
+                    WHERE folder_path = ?
+                      AND filename = ?
+                      AND total_size = ?
+                      AND file_mtime = ?
+                      AND created_by_user_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (
+                        folder_path,
+                        filename,
+                        int(total_size),
+                        int(file_mtime),
+                        int(created_by_user_id),
+                    ),
+                ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_pending(
+        self,
+        *,
+        created_by_user_id: int | None = None,
+        limit: int = AppConstants.MEDIA_UPLOAD_MAX_PENDING_LIST,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), AppConstants.MEDIA_UPLOAD_MAX_PENDING_LIST))
+        with self._db.connect() as conn:
+            if created_by_user_id is None:
+                rows = conn.execute(
+                    """
+                    SELECT *
+                    FROM media_upload_sessions
+                    WHERE created_by_user_id IS NULL
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT *
+                    FROM media_upload_sessions
+                    WHERE created_by_user_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (int(created_by_user_id), safe_limit),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_bytes_received(
+        self,
+        session_id: str,
+        bytes_received: int,
+        *,
+        conflict_policy: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            if conflict_policy is not None:
+                conn.execute(
+                    """
+                    UPDATE media_upload_sessions
+                    SET bytes_received = ?, conflict_policy = ?, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (int(bytes_received), conflict_policy, now, session_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE media_upload_sessions
+                    SET bytes_received = ?, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (int(bytes_received), now, session_id),
+                )
+
+    def delete_session(self, session_id: str) -> bool:
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM media_upload_sessions WHERE session_id = ?",
+                (session_id,),
+            )
+        return int(cur.rowcount) > 0
+
+    def list_expired(self, cutoff_iso: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM media_upload_sessions
+                WHERE updated_at < ?
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_all_temp_paths(self) -> set[str]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT temp_rel_path FROM media_upload_sessions"
+            ).fetchall()
+        return {str(r["temp_rel_path"]) for r in rows if r["temp_rel_path"]}
+
+
 
 def decode_warnings_json(raw_json: str | None) -> list[str]:
     """Safely deserialize persisted job warnings JSON."""

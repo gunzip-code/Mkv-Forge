@@ -32,6 +32,7 @@ window.MKVForgeConstants = Object.freeze({
     FOLDERS: "/api/folders",
     UPLOADS: "/api/uploads",
     UPLOADS_TRACK: "/api/uploads/track",
+    UPLOADS_MEDIA: "/api/uploads/media",
     SCAN: "/api/scan",
     SCAN_STREAM: "/api/scan/stream",
     JOBS: "/api/jobs",
@@ -132,6 +133,11 @@ window.MKVForgeConstants = Object.freeze({
     default_library_view: "dir",
     default_folder_layout: "list",
     page_limit: 50,
+    upload_max_concurrent: 6,
+    upload_chunk_size_mb: 16,
+    upload_conflict_policy: "auto_rename",
+    upload_auto_open_drawer: true,
+    upload_keep_screen_awake: true,
     default_output_mode: "keep_both",
     default_audio_codec: "auto",
     default_audio_quality: "high",
@@ -192,6 +198,7 @@ window.MKVForgeConstants = Object.freeze({
   SETTINGS_SECTIONS: Object.freeze({
     APPEARANCE: "appearance",
     LIBRARY_EXPLORER: "library_explorer",
+    UPLOADS_TRANSFERS: "uploads_transfers",
     ACCOUNT: "account",
     PLAYBACK_PROFILE: "playback_profile",
     AUDIO_TRACKS: "audio_tracks",
@@ -220,6 +227,12 @@ window.MKVForgeConstants = Object.freeze({
           title: "Library & Explorer",
           subtitle: "Folder layout, cover art, video badges & file filters",
           badgeClass: "border-subtle bg-inset text-[var(--color-status-info)]",
+        }),
+        Object.freeze({
+          id: "uploads_transfers",
+          title: "Uploads & Transfers",
+          subtitle: "Parallel uploads, chunk size, conflict rules & screen wake",
+          badgeClass: "border-subtle bg-inset text-accent",
         }),
         Object.freeze({
           id: "account",
@@ -305,6 +318,17 @@ window.MKVForgeConstants = Object.freeze({
 
   SETTINGS_OPTIONS: Object.freeze({
     PAGE_LIMITS: Object.freeze([25, 50, 100]),
+    UPLOAD_CONCURRENCY_OPTIONS: Object.freeze([1, 2, 4, 6, 7, 8]),
+    UPLOAD_CHUNK_SIZE_OPTIONS_MB: Object.freeze([
+      Object.freeze({ value: 8, label: "8 MiB", hint: "Best for cellular / flaky links" }),
+      Object.freeze({ value: 16, label: "16 MiB", hint: "Balanced default (LAN & Wi-Fi)" }),
+      Object.freeze({ value: 32, label: "32 MiB", hint: "Fastest on 2.5G / 10G LAN & SSD" }),
+    ]),
+    UPLOAD_CONFLICT_POLICIES: Object.freeze([
+      Object.freeze({ value: "auto_rename", label: "Auto-rename (2)", hint: "Never overwrites existing files" }),
+      Object.freeze({ value: "skip", label: "Skip existing", hint: "Skips files that already exist" }),
+      Object.freeze({ value: "overwrite", label: "Overwrite", hint: "Replaces existing idle files" }),
+    ]),
     DOLBY_BITRATES: Object.freeze(["640k", "448k", "384k"]),
     DEFAULT_AUDIO_CODECS: Object.freeze([
       Object.freeze({ id: "auto", label: "Auto (Follow Playback Profile)" }),
@@ -454,6 +478,7 @@ window.MKVForgeConstants = Object.freeze({
     LAYERS: Object.freeze({
       SELECTION: "selection",
       JOBS_DRAWER: "jobs_drawer",
+      UPLOAD_DRAWER: "upload_drawer",
       SETTINGS_MODAL: "settings_modal",
       BATCH_MODAL: "batch_modal",
       TEST_MEDIA_MODAL: "test_media_modal",
@@ -486,6 +511,7 @@ window.MKVForgeConstants = Object.freeze({
     LAYER_ORDER: Object.freeze([
       "selection",
       "jobs_drawer",
+      "upload_drawer",
       "settings_modal",
       "batch_modal",
       "test_media_modal",
@@ -1079,6 +1105,10 @@ window.MKVForgeConstants = Object.freeze({
     SSE_HIDDEN_CLOSE_DELAY: 3000,
     REQUEST_TIMEOUT: 15000,
     TEST_MEDIA_REQUEST_TIMEOUT: 40000,
+    MEDIA_UPLOAD_CHUNK_TIMEOUT: 120000,
+    MEDIA_UPLOAD_STALL_TIMEOUT: 60000,
+    MEDIA_UPLOAD_FETCH_MIN_TIMEOUT: 300000,
+    MEDIA_UPLOAD_FETCH_MAX_TIMEOUT: 900000,
     SCAN_LIVE_DASHBOARD_MS: 1500,
     SCAN_LIVE_LIBRARY_MS: 2500,
     LIBRARY_CHANGED_DEBOUNCE: 250,
@@ -1525,5 +1555,23 @@ window.MKVForgeConstants = Object.freeze({
     CRIT_PERCENT: 95,
     STATUS_IDLE: "idle",
     STATUS_BUSY: "busy",
+  }),
+
+  MEDIA_UPLOAD: Object.freeze({
+    BYTES_PER_MIB: 1024 * 1024,
+    CHUNK_SIZE_BYTES: 16 * 1024 * 1024,
+    MAX_CHUNK_SIZE_BYTES: 32 * 1024 * 1024,
+    DEFAULT_MAX_CONCURRENT: 6,
+    ALLOWED_CONCURRENCY: Object.freeze([1, 2, 4, 6, 7, 8]),
+    ALLOWED_CHUNK_SIZE_MB: Object.freeze([8, 16, 32]),
+    PLAIN_HTTP_SOCKET_WARN_THRESHOLD: 6,
+    FETCH_MIN_RATE_BYTES_PER_SEC: 32 * 1024,
+    MAX_CONSECUTIVE_OFFSET_RESYNCS: 5,
+    CONFLICT_STORAGE_KEY: "mkvforge.upload_conflict_policy",
+    CONFLICT_POLICIES: Object.freeze({
+      AUTO_RENAME: "auto_rename",
+      SKIP: "skip",
+      OVERWRITE: "overwrite",
+    }),
   }),
 });

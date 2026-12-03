@@ -186,11 +186,13 @@ class FileOpsService:
         media_repo: MediaFileRepository,
         job_repo: JobRepository,
         library_broker: LibraryEventBroker | None = None,
+        inbox_repo: Any | None = None,
     ) -> None:
         self._settings = settings
         self._media_repo = media_repo
         self._job_repo = job_repo
         self._library_broker = library_broker
+        self._inbox_repo = inbox_repo
 
     def _emit(self, *, action: str, filepath: str, file_id: int | None = None) -> None:
         if self._library_broker is not None:
@@ -542,6 +544,8 @@ class FileOpsService:
 
         _safe_move_dir_no_overwrite(src_dir, dst_dir, action=f"rename folder {old_norm}")
         updated = self._media_repo.update_folder_prefix(old_norm, new_norm)
+        if self._inbox_repo is not None:
+            self._inbox_repo.rewrite_folder_prefix(old_norm, new_norm)
         self._emit(action="updated", filepath=new_norm.lstrip("/"))
         return FolderOpResponse(
             old_path=old_norm,
@@ -580,6 +584,8 @@ class FileOpsService:
         new_norm = f"/{to_relative_storage_path(dst_dir, self._settings.storage_dir)}"
         _safe_move_dir_no_overwrite(src_dir, dst_dir, action=f"move folder {old_norm}")
         updated = self._media_repo.update_folder_prefix(old_norm, new_norm)
+        if self._inbox_repo is not None:
+            self._inbox_repo.rewrite_folder_prefix(old_norm, new_norm)
         self._emit(action="updated", filepath=new_norm.lstrip("/"))
         return FolderOpResponse(
             old_path=old_norm,

@@ -2117,6 +2117,28 @@ class JobTemplateUpsertRequest(BaseModel):
     )
     rule: BatchRuleSpec
 
+    @model_validator(mode="after")
+    def _validate_template_save_as_destination(self) -> "JobTemplateUpsertRequest":
+        if self.rule.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS:
+            raw_dest = (self.rule.destination_folder or "").strip().replace("\\", "/")
+            if not raw_dest:
+                raise ValueError(
+                    "Destination folder is required when template output mode is 'save_as'."
+                )
+            segments = [s.strip() for s in raw_dest.split("/") if s.strip() and s.strip() != "."]
+            if any(s == ".." for s in segments):
+                raise ValueError("Template destination folder must not contain '..' traversal segments.")
+            norm_dest = "/" if not segments else "/" + "/".join(segments)
+            updated_rule = self.rule.model_copy(update={"destination_folder": norm_dest})
+            object.__setattr__(self, "rule", updated_rule)
+        else:
+            if self.rule.destination_folder is not None or self.rule.delete_original:
+                updated_rule = self.rule.model_copy(
+                    update={"destination_folder": None, "delete_original": False}
+                )
+                object.__setattr__(self, "rule", updated_rule)
+        return self
+
 
 class SubtitleExportRequest(BaseModel):
     """Request payload for POST /api/files/{file_id}/subtitles/export."""
@@ -2451,6 +2473,10 @@ class InboxRuleResponse(BaseModel):
     effective_output_mode: str = AppConstants.DEFAULT_SETTINGS_OUTPUT_MODE
     effective_destination_folder: str | None = None
     effective_delete_original: bool = False
+    folder_exists: bool = True
+    last_run_filename: str | None = None
+    last_run_outcome: str | None = None
+    last_run_at: str | None = None
     enabled: bool
     min_settle_sec: int
     min_file_size_mb: int

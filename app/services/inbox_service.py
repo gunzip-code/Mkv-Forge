@@ -16,6 +16,7 @@ import asyncio
 import fnmatch
 import json
 import logging
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
@@ -47,6 +48,7 @@ from app.utils.paths import (
     is_mkvforge_staging_path,
     is_mkvforge_temp_file,
     safe_resolve_path,
+    to_relative_storage_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -287,15 +289,104 @@ def matches_file_filters(
     return True, None
 
 
+def scan_disk_baseline_files_sync(
+    folder_path: str,
+    storage_root: Path,
+    *,
+    include_subfolders: bool,
+) -> list[dict[str, Any]]:
+    """Fast stat-only disk scan returning pre-existing media files for rule baselining (Eng #4).
+
+    Skips symlinks, hidden entries/directories (e.g. `.mkvforge_split_*`, `.DS_Store`),
+    internal MKV Forge staging/temp artifacts, and non-media files.
+    """
+    rel_dir = folder_path.strip().lstrip("/")
+    if not rel_dir:
+        return []
+    try:
+        root_dir = safe_resolve_path(rel_dir, storage_root, allow_root=False)
+    except PathSafetyError:
+        return []
+    if not root_dir.is_dir():
+        return []
+
+    media_exts = {
+        f".{ext.lower().lstrip('.')}"
+        for ext in AppConstants.INBOX_ALLOWED_EXTENSIONS
+    }
+    results: list[dict[str, Any]] = []
+    stack: list[Path] = [root_dir]
+
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name or name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if include_subfolders:
+                                sub_path = Path(entry.path)
+                                sub_rel = to_relative_storage_path(sub_path, storage_root)
+                                if not is_mkvforge_staging_path(sub_rel):
+                                    stack.append(sub_path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+
+                    entry_path = Path(entry.path)
+                    if is_mkvforge_temp_file(entry_path):
+                        continue
+                    if entry_path.suffix.lower() not in media_exts:
+                        continue
+                    try:
+                        rel_fp = to_relative_storage_path(entry_path, storage_root)
+                        if is_mkvforge_staging_path(rel_fp):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                    except (PathSafetyError, OSError):
+                        continue
+
+                    results.append(
+                        {
+                            "filepath": rel_fp,
+                            "filename": name,
+                            "size_bytes": int(st.st_size),
+                            "mtime": float(st.st_mtime),
+                        }
+                    )
+        except OSError:
+            continue
+
+    return results
+
+
 def compute_unique_auto_rename_output(
     rel_output_path: str,
     storage_root: Path,
+    *,
+    reserved_rel_paths: set[str] | None = None,
 ) -> str:
-    """Return a non-colliding relative `.mkv` output path by appending ` (2)`, ` (3)`, ..."""
+    """Return a non-colliding relative `.mkv` output path by appending ` (2)`, ` (3)`, ...
+
+    Checks BOTH existing files on disk AND `reserved_rel_paths` (pending active/queued jobs
+    or earlier files in the same Dry-Run / Run Now batch) to eliminate TOCTOU races (Eng #2).
+    """
     posix = PurePosixPath(rel_output_path.strip().lstrip("/"))
     parent_prefix = "" if str(posix.parent) == "." else f"{posix.parent}/"
     stem = posix.stem or "output"
     suffix = posix.suffix or AppConstants.EXT_MKV
+    reserved_lower = {
+        str(p).strip().lstrip("/").lower()
+        for p in (reserved_rel_paths or ())
+        if str(p).strip()
+    }
 
     match = _COLLISION_NUM_RE.search(stem)
     if match:
@@ -308,7 +399,7 @@ def compute_unique_auto_rename_output(
     for _ in range(_MAX_AUTO_RENAME_ATTEMPTS):
         cand_rel = f"{parent_prefix}{base_stem} ({counter}){suffix}"
         abs_cand = safe_resolve_path(cand_rel, storage_root)
-        if not abs_cand.exists():
+        if not abs_cand.exists() and cand_rel.lower() not in reserved_lower:
             return cand_rel
         counter += 1
 
@@ -392,6 +483,24 @@ class InboxRuleService:
         )
         return plans[0] if plans else None
 
+    def _collect_reserved_output_paths_sync(self) -> set[str]:
+        """Collect normalized relative output paths already claimed by active/queued jobs (Eng #2)."""
+        reserved: set[str] = set()
+        raw_configs = self._job_repo.list_active_and_queued_configs()
+        for raw_json in raw_configs:
+            if not raw_json:
+                continue
+            try:
+                parsed = json.loads(raw_json)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            out_path = str(parsed.get("output_path") or "").strip().lstrip("/")
+            if out_path:
+                reserved.add(out_path.lower())
+        return reserved
+
     async def _record_failed_automation_job_log(
         self,
         *,
@@ -432,6 +541,7 @@ class InboxRuleService:
         skip_settle_wait: bool = False,
         explicit_rule_id: int | None = None,
         ignore_fingerprint: bool = False,
+        reserved_outputs: set[str] | None = None,
     ) -> str | None:
         """Evaluate one `media_row` against matching Inbox Rule and enqueue if actionable.
 
@@ -607,9 +717,28 @@ class InboxRuleService:
             if plan is None:
                 return None
 
+            # Check against pending queued/active job outputs as well as disk files (Eng #2)
+            reserved_now = await asyncio.to_thread(self._collect_reserved_output_paths_sync)
+            if reserved_outputs:
+                reserved_now |= {p.strip().lstrip("/").lower() for p in reserved_outputs if p}
+
+            has_queue_collision = bool(
+                plan.output_rel_path
+                and rule_spec.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS
+                and plan.output_rel_path.strip().lstrip("/").lower() in reserved_now
+            )
+            effective_collision_error = (
+                plan.collision_error
+                or (
+                    f"Destination path already claimed by another queued job: {PurePosixPath(plan.output_rel_path).name}"
+                    if has_queue_collision and plan.output_rel_path
+                    else None
+                )
+            )
+
             # Handle destination collision with optional auto-rename policy
             if (
-                plan.collision_error
+                effective_collision_error
                 and rule.get("collision_policy") == AppConstants.INBOX_COLLISION_AUTO_RENAME
                 and plan.output_rel_path
             ):
@@ -618,6 +747,7 @@ class InboxRuleService:
                         compute_unique_auto_rename_output,
                         plan.output_rel_path,
                         self._settings.storage_dir,
+                        reserved_rel_paths=reserved_now,
                     )
                     new_filename = PurePosixPath(new_rel).name
                     plan = await asyncio.to_thread(
@@ -627,6 +757,10 @@ class InboxRuleService:
                         rule_spec,
                         output_filename_override=new_filename,
                     )
+                    if plan is not None and not plan.collision_error:
+                        effective_collision_error = None
+                        if reserved_outputs is not None:
+                            reserved_outputs.add(new_rel.strip().lstrip("/").lower())
                 except Exception as exc:
                     logger.warning(
                         "Inbox auto-rename failed for %s (rule #%d): %s",
@@ -637,10 +771,11 @@ class InboxRuleService:
                 if plan is None:
                     return None
 
-            if plan.collision_error:
+            if effective_collision_error:
                 conflict_msg = (
-                    f"Destination conflict: {plan.collision_error} "
-                    "(remove the existing file or switch the rule collision policy to Auto-rename)"
+                    f"Destination conflict: {effective_collision_error} "
+                    f"(remove the existing file and click Run Now on rule {rule['name']!r}, "
+                    "or switch the rule collision policy to Auto-rename)"
                 )
                 cfg_json = (
                     plan.job_config.model_dump_json()
@@ -670,7 +805,7 @@ class InboxRuleService:
                     mtime=mtime_now,
                     template_updated_at=tpl_updated_at,
                     outcome=AppConstants.INBOX_OUTCOME_CONFLICT,
-                    reason=plan.collision_error,
+                    reason=effective_collision_error,
                     job_id=failed_job_id,
                 )
                 await asyncio.to_thread(self._inbox_repo.prune_old_runs, rule_id)
@@ -726,6 +861,8 @@ class InboxRuleService:
                 return None
 
             job_id = str(job_row["id"])
+            if reserved_outputs is not None and plan.output_rel_path:
+                reserved_outputs.add(plan.output_rel_path.strip().lstrip("/").lower())
             await asyncio.to_thread(
                 self._inbox_repo.record_run,
                 rule_id=rule_id,
@@ -757,12 +894,24 @@ class InboxRuleService:
         *,
         job_id: str | None = None,
     ) -> None:
-        """Stamp committed job output into `inbox_rule_runs` (`output_of_rule`) to prevent loops."""
+        """Stamp committed job output into `inbox_rule_runs` (`output_of_rule`) to prevent loops.
+
+        Lock-in #1 (Multi-rule acyclic pipelines):
+        - If `job_id` originated from an Automation rule (`origin_rule_id`), stamp ONLY that
+          originating rule when the output falls inside its own watched scope, allowing
+          intentional downstream acyclic rules (e.g. `/downloads -> /staging -> /movies`)
+          to cascade cleanly.
+        - If `job_id` was a manual/non-automation job (`origin_rule_id is None`), stamp ALL
+          matching watched rules so manual Save As into a watched folder does not loop.
+        """
         rel_fp = str(output_rel_filepath or "").strip().lstrip("/")
         if not rel_fp:
             return
         rules = await asyncio.to_thread(self._inbox_repo.list_rules)
         file_folder = _normalize_display_folder_allow_root(extract_folder(rel_fp))
+        origin_rule_id = await asyncio.to_thread(
+            self._inbox_repo.get_rule_id_for_job, job_id
+        )
         matching_rules = [
             r
             for r in rules
@@ -771,6 +920,7 @@ class InboxRuleService:
                 str(r["folder_path"]),
                 bool(r.get("include_subfolders")),
             )
+            and (origin_rule_id is None or int(r["id"]) == origin_rule_id)
         ]
         if not matching_rules:
             return
@@ -838,6 +988,52 @@ class InboxRuleService:
             smart_fill_track_format=user_prefs.smart_fill_track_format,
             default_audio_quality=user_prefs.default_audio_quality,
         )
+
+        # Eng #1 & #2: When collision_policy is auto_rename, resolve collisions in Dry-Run preview
+        # against both disk and queued job outputs so exact renamed targets & Run Now count match runtime!
+        if (
+            rule.get("collision_policy") == AppConstants.INBOX_COLLISION_AUTO_RENAME
+            and rule_spec.output_mode == AppConstants.OUTPUT_MODE_SAVE_AS
+            and preview.items
+        ):
+            reserved = await asyncio.to_thread(self._collect_reserved_output_paths_sync)
+            overrides: dict[int, BatchFileOverride] = {}
+            for item in preview.items:
+                out_rel = (item.output_rel_path or "").strip().lstrip("/")
+                if not out_rel:
+                    continue
+                needs_rename = bool(item.collision_error) or (out_rel.lower() in reserved)
+                if needs_rename:
+                    try:
+                        new_rel = await asyncio.to_thread(
+                            compute_unique_auto_rename_output,
+                            out_rel,
+                            self._settings.storage_dir,
+                            reserved_rel_paths=reserved,
+                        )
+                        reserved.add(new_rel.strip().lstrip("/").lower())
+                        overrides[int(item.file_id)] = BatchFileOverride(
+                            output_filename=PurePosixPath(new_rel).name
+                        )
+                    except InboxRuleValidationError:
+                        continue
+                else:
+                    reserved.add(out_rel.lower())
+
+            if overrides:
+                preview = await asyncio.to_thread(
+                    build_batch_preview_response,
+                    eligible,
+                    rule_spec,
+                    batch_scope_label=scope_label,
+                    active_job_filepaths=active_filepaths,
+                    storage_root=self._settings.storage_dir,
+                    user_preferred_language=user_prefs.preferred_language,
+                    smart_fill_track_format=user_prefs.smart_fill_track_format,
+                    default_audio_quality=user_prefs.default_audio_quality,
+                    file_overrides=overrides,
+                )
+
         return InboxRuleDryRunResponse(
             rule_id=rule_id,
             filtered_out_count=len(filtered_names),
@@ -869,6 +1065,7 @@ class InboxRuleService:
         conflicts = 0
         filtered_out = 0
         created_jobs = []
+        reserved_outputs: set[str] = set()
 
         for row in rows:
             if int(row["id"]) in excluded:
@@ -879,6 +1076,7 @@ class InboxRuleService:
                 skip_settle_wait=True,
                 explicit_rule_id=rule_id,
                 ignore_fingerprint=True,
+                reserved_outputs=reserved_outputs,
             )
             if outcome == AppConstants.INBOX_OUTCOME_QUEUED:
                 enqueued += 1

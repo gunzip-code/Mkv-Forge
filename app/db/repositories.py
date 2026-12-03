@@ -3088,6 +3088,16 @@ class InboxRuleRepository:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    @staticmethod
+    def _empty_stats() -> dict[str, int]:
+        return {
+            "queued": 0,
+            "skipped": 0,
+            "conflict": 0,
+            "ignored_filter": 0,
+            "error": 0,
+        }
+
     def get_rule_stats(self, rule_id: int) -> dict[str, int]:
         with self._db.connect() as conn:
             rows = conn.execute(
@@ -3107,6 +3117,119 @@ class InboxRuleRepository:
             "ignored_filter": counts.get(AppConstants.INBOX_OUTCOME_IGNORED_FILTER, 0),
             "error": counts.get(AppConstants.INBOX_OUTCOME_ERROR, 0),
         }
+
+    def get_all_rule_stats(self) -> dict[int, dict[str, int]]:
+        """Return aggregate outcome counts for all Inbox Rules in a single SQL query (no N+1)."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT rule_id, outcome, COUNT(*) AS cnt
+                FROM inbox_rule_runs
+                GROUP BY rule_id, outcome
+                """
+            ).fetchall()
+        result: dict[int, dict[str, int]] = {}
+        tracked = {
+            AppConstants.INBOX_OUTCOME_QUEUED: "queued",
+            AppConstants.INBOX_OUTCOME_SKIPPED: "skipped",
+            AppConstants.INBOX_OUTCOME_CONFLICT: "conflict",
+            AppConstants.INBOX_OUTCOME_IGNORED_FILTER: "ignored_filter",
+            AppConstants.INBOX_OUTCOME_ERROR: "error",
+        }
+        for r in rows:
+            rid = int(r["rule_id"])
+            bucket = result.setdefault(rid, self._empty_stats())
+            key = tracked.get(str(r["outcome"]))
+            if key is not None:
+                bucket[key] = int(r["cnt"])
+        return result
+
+    def get_latest_visible_runs_by_rule(self) -> dict[int, dict[str, Any]]:
+        """Return the most recent visible (non-internal) activity entry per rule in a single query."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.rule_id, r.filename, r.outcome, r.created_at
+                FROM inbox_rule_runs r
+                INNER JOIN (
+                    SELECT rule_id, MAX(id) AS max_id
+                    FROM inbox_rule_runs
+                    WHERE outcome NOT IN (?, ?)
+                    GROUP BY rule_id
+                ) latest ON latest.max_id = r.id
+                """,
+                (AppConstants.INBOX_OUTCOME_BASELINE, AppConstants.INBOX_OUTCOME_OUTPUT),
+            ).fetchall()
+        return {int(r["rule_id"]): dict(r) for r in rows}
+
+    def get_rule_id_for_job(self, job_id: str | None) -> int | None:
+        """Return the originating `rule_id` for an automation-queued `job_id`, or None for manual jobs."""
+        if not job_id:
+            return None
+        with self._db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT rule_id
+                FROM inbox_rule_runs
+                WHERE job_id = ? AND outcome = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (str(job_id), AppConstants.INBOX_OUTCOME_QUEUED),
+            ).fetchone()
+        return int(row["rule_id"]) if row is not None else None
+
+    def rewrite_folder_prefix(
+        self,
+        old_display_folder: str,
+        new_display_folder: str,
+    ) -> int:
+        """Update `folder_path` and `destination_folder_override` when a watched/dest folder is renamed/moved."""
+        old_norm = f"/{old_display_folder.strip('/')}"
+        new_norm = f"/{new_display_folder.strip('/')}"
+        if old_norm == "/" or old_norm == new_norm:
+            return 0
+
+        def _rewrite_one(path: str) -> str:
+            if path == old_norm:
+                return new_norm
+            if path.startswith(f"{old_norm}/"):
+                return f"{new_norm}{path[len(old_norm):]}"
+            return path
+
+        now = utc_now_iso()
+        changed = 0
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, folder_path, destination_folder_override FROM inbox_rules"
+            ).fetchall()
+            existing_folders = {str(r["folder_path"]) for r in rows}
+            for r in rows:
+                rid = int(r["id"])
+                old_fp = str(r["folder_path"])
+                old_dest = r["destination_folder_override"]
+                new_fp = _rewrite_one(old_fp)
+                new_dest = _rewrite_one(str(old_dest)) if old_dest else old_dest
+                if new_fp == old_fp and new_dest == old_dest:
+                    continue
+                if new_fp != old_fp and new_fp in existing_folders:
+                    # Skip folder_path rewrite if another rule already owns the target folder
+                    new_fp = old_fp
+                if new_fp == old_fp and new_dest == old_dest:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE inbox_rules
+                    SET folder_path = ?, destination_folder_override = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_fp, new_dest, now, rid),
+                )
+                if new_fp != old_fp:
+                    existing_folders.discard(old_fp)
+                    existing_folders.add(new_fp)
+                changed += 1
+        return changed
 
     def prune_old_runs(
         self,

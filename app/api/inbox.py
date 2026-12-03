@@ -33,6 +33,7 @@ from app.services.inbox_service import (
     InboxRuleService,
     InboxRuleValidationError,
     resolve_effective_rule_spec,
+    scan_disk_baseline_files_sync,
     validate_rule_graph_acyclic,
 )
 from app.services.watcher import LibraryWatcher
@@ -41,9 +42,46 @@ from app.utils.paths import PathSafetyError, safe_resolve_path
 router = APIRouter(prefix="/api/inbox-rules", tags=["inbox-rules"])
 
 
+def _folder_exists_sync(folder_path: str, storage_dir: Path) -> bool:
+    try:
+        rel = str(folder_path or "").strip().lstrip("/")
+        if not rel:
+            return False
+        return safe_resolve_path(rel, storage_dir, allow_root=False).is_dir()
+    except (PathSafetyError, OSError):
+        return False
+
+
+def _collect_baseline_rows_sync(
+    media_repo: MediaFileRepository,
+    folder_path: str,
+    storage_dir: Path,
+    *,
+    include_subfolders: bool,
+) -> list[dict[str, Any]]:
+    """Combine indexed DB rows + unindexed on-disk media files for complete baselining (Eng #4)."""
+    by_path: dict[str, dict[str, Any]] = {}
+    for row in media_repo.list_by_folder_scope(
+        folder_path, include_subfolders=include_subfolders
+    ):
+        fp = str(row.get("filepath") or "")
+        if fp:
+            by_path[fp] = row
+    for disk_row in scan_disk_baseline_files_sync(
+        folder_path, storage_dir, include_subfolders=include_subfolders
+    ):
+        fp = str(disk_row.get("filepath") or "")
+        if fp and fp not in by_path:
+            by_path[fp] = disk_row
+    return list(by_path.values())
+
+
 def _row_to_inbox_rule_response(
     row: dict[str, Any],
     stats: dict[str, int],
+    *,
+    folder_exists: bool = True,
+    latest_run: dict[str, Any] | None = None,
 ) -> InboxRuleResponse:
     raw_rule = str(row.get("template_rule_json") or "{}")
     try:
@@ -71,6 +109,10 @@ def _row_to_inbox_rule_response(
         effective_output_mode=effective_spec.output_mode,
         effective_destination_folder=effective_spec.destination_folder,
         effective_delete_original=bool(effective_spec.delete_original),
+        folder_exists=folder_exists,
+        last_run_filename=str(latest_run["filename"]) if latest_run and latest_run.get("filename") else None,
+        last_run_outcome=str(latest_run["outcome"]) if latest_run and latest_run.get("outcome") else None,
+        last_run_at=str(latest_run["created_at"]) if latest_run and latest_run.get("created_at") else None,
         enabled=bool(row.get("enabled")),
         min_settle_sec=int(row.get("min_settle_sec") or 0),
         min_file_size_mb=int(row.get("min_file_size_mb") or 0),
@@ -102,16 +144,30 @@ def _validate_optional_dest_folder_sync(dest_folder: str | None, storage_dir: Pa
 
 @router.get("", response_model=InboxRuleListResponse)
 async def list_inbox_rules(request: Request) -> InboxRuleListResponse:
-    """Return all configured Inbox Rules with aggregate stats and watcher status."""
+    """Return all configured Inbox Rules with bulk aggregate stats, folder status, and watcher status."""
     inbox_repo: InboxRuleRepository = request.app.state.inbox_repo
     watcher: LibraryWatcher | None = getattr(request.app.state, "library_watcher", None)
+    storage_dir: Path = request.app.state.settings.storage_dir
     watch_mode = request.app.state.settings.watch_mode
 
     rows = await asyncio.to_thread(inbox_repo.list_rules)
+    stats_by_rule = await asyncio.to_thread(inbox_repo.get_all_rule_stats)
+    latest_by_rule = await asyncio.to_thread(inbox_repo.get_latest_visible_runs_by_rule)
+    exists_map = await asyncio.to_thread(
+        lambda: {int(r["id"]): _folder_exists_sync(str(r["folder_path"]), storage_dir) for r in rows}
+    )
+
     items: list[InboxRuleResponse] = []
     for row in rows:
-        stats = await asyncio.to_thread(inbox_repo.get_rule_stats, int(row["id"]))
-        items.append(_row_to_inbox_rule_response(row, stats))
+        rid = int(row["id"])
+        items.append(
+            _row_to_inbox_rule_response(
+                row,
+                stats_by_rule.get(rid, InboxRuleRepository._empty_stats()),
+                folder_exists=exists_map.get(rid, True),
+                latest_run=latest_by_rule.get(rid),
+            )
+        )
 
     return InboxRuleListResponse(
         rules=items,
@@ -226,10 +282,12 @@ async def create_inbox_rule(
             detail=f"An automation rule already exists for folder {payload.folder_path}.",
         ) from exc
 
-    # Safe default: baseline currently indexed files so existing media isn't mass-queued
+    # Safe default: baseline BOTH indexed DB rows and unindexed pre-existing media files on disk (Eng #4)
     existing_media = await asyncio.to_thread(
-        media_repo.list_by_folder_scope,
+        _collect_baseline_rows_sync,
+        media_repo,
         payload.folder_path,
+        storage_dir,
         include_subfolders=payload.include_subfolders,
     )
     if existing_media:
@@ -241,7 +299,10 @@ async def create_inbox_rule(
         )
 
     stats = await asyncio.to_thread(inbox_repo.get_rule_stats, int(created["id"]))
-    return _row_to_inbox_rule_response(created, stats)
+    folder_ok = await asyncio.to_thread(
+        _folder_exists_sync, str(created["folder_path"]), storage_dir
+    )
+    return _row_to_inbox_rule_response(created, stats, folder_exists=folder_ok)
 
 
 @router.put("/{rule_id}", response_model=InboxRuleResponse)
@@ -356,8 +417,10 @@ async def update_inbox_rule(
         or (not current["include_subfolders"] and payload.include_subfolders)
     ):
         existing_media = await asyncio.to_thread(
-            media_repo.list_by_folder_scope,
+            _collect_baseline_rows_sync,
+            media_repo,
             payload.folder_path,
+            storage_dir,
             include_subfolders=payload.include_subfolders,
         )
         unseen = [
@@ -381,7 +444,10 @@ async def update_inbox_rule(
             )
 
     stats = await asyncio.to_thread(inbox_repo.get_rule_stats, rule_id)
-    return _row_to_inbox_rule_response(updated, stats)
+    folder_ok = await asyncio.to_thread(
+        _folder_exists_sync, str(updated["folder_path"]), storage_dir
+    )
+    return _row_to_inbox_rule_response(updated, stats, folder_exists=folder_ok)
 
 
 @router.patch("/{rule_id}/toggle", response_model=InboxRuleResponse)
@@ -392,6 +458,7 @@ async def toggle_inbox_rule(
 ) -> InboxRuleResponse:
     """Pause or resume an Inbox Rule."""
     inbox_repo: InboxRuleRepository = request.app.state.inbox_repo
+    storage_dir: Path = request.app.state.settings.storage_dir
     updated = await asyncio.to_thread(inbox_repo.toggle_enabled, rule_id, payload.enabled)
     if updated is None:
         raise HTTPException(
@@ -399,7 +466,10 @@ async def toggle_inbox_rule(
             detail=f"Automation rule {rule_id} not found.",
         )
     stats = await asyncio.to_thread(inbox_repo.get_rule_stats, rule_id)
-    return _row_to_inbox_rule_response(updated, stats)
+    folder_ok = await asyncio.to_thread(
+        _folder_exists_sync, str(updated["folder_path"]), storage_dir
+    )
+    return _row_to_inbox_rule_response(updated, stats, folder_exists=folder_ok)
 
 
 @router.delete("/{rule_id}")

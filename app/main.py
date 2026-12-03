@@ -113,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         media_repo=media_repo,
         job_repo=job_repo,
         library_broker=library_broker,
+        inbox_repo=inbox_repo,
     )
     inbox_service = InboxRuleService(
         settings=resolved_settings,

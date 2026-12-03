@@ -189,7 +189,7 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.6" in html
+        assert "/static/css/app.css?v=0.1.0-p19.7" in html
         assert "/static/js/constants.js?v=0.1.0-p19.23" in html
         assert "/static/js/api.js?v=0.1.0-p19.16" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
@@ -198,12 +198,12 @@ class TestIndexHtmlStructure:
         assert "/static/js/split_join_controller.js?v=0.1.0-p19.5" in html
         assert "/static/js/nav_history.js?v=0.1.0-p19.7" in html
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
-        assert "/static/js/inbox_controller.js?v=0.1.0-p19.3" in html
-        assert "/static/js/templates_controller.js?v=0.1.0-p19.2" in html
+        assert "/static/js/inbox_controller.js?v=0.1.0-p19.4" in html
+        assert "/static/js/templates_controller.js?v=0.1.0-p19.3" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.26" in html
+        assert "/static/js/app.js?v=0.1.0-p19.27" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
         assert html.index(
             "/static/js/inbox_controller.js") < html.index("/static/js/app.js")
@@ -826,3 +826,16 @@ class TestIndexHtmlStructure:
             "templateModal.rule.strip_track_tags",
         ):
             assert forbidden_binding not in tpl_modal_html
+
+        # Phase 19c UX upgrades: Effective Output strip, Source Audio, Live Preview, Cross-links, Folder missing, Quick actions
+        assert "inboxRuleDraftEffectiveSummary()" in html
+        assert "openAutomationSettingsSection()" in html
+        assert "openTemplatesSettingsSection()" in html
+        assert "templateUsageTooltip(" in html
+        assert "Folder missing" in html
+        assert "executeInboxRuleRunNow(rule.id)" in html
+        assert "executeInboxRuleRunNow(inboxRunsModal.rule.id)" in html
+        assert "toggleInboxRuleEnabled(inboxRunsModal.rule)" in html
+        assert "templateModal.rule.audio.source_language_mode" in tpl_modal_html
+        assert "templateModal.rule.audio.custom_source_language" in tpl_modal_html
+        assert "templateSummaryChips({ rule: templateModal.rule })" in tpl_modal_html

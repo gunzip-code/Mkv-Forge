@@ -50,6 +50,7 @@ from app.services.inbox_service import (
     find_matching_rule,
     matches_file_filters,
     resolve_effective_rule_spec,
+    scan_disk_baseline_files_sync,
     validate_rule_graph_acyclic,
 )
 
@@ -1493,3 +1494,302 @@ const app = {{
         assert validated.rule.output_mode == "save_as"
         assert validated.rule.destination_folder == "/movies"
         assert validated.rule.delete_original is True
+
+
+class TestArchitectReviewFixesAndUX:
+    """Exhaustive unit coverage for Engineering #2, #4, #6 & UX #1, #3, #4."""
+
+    def test_eng2_auto_rename_respects_disk_and_reserved_queue_paths(self, tmp_path: Path) -> None:
+        storage_dir = tmp_path / "storage"
+        dest_dir = storage_dir / "movies"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "Film.mkv").write_bytes(b"disk-existing")
+
+        # Disk has Film.mkv; queue has Film (2).mkv reserved (case-insensitive check)
+        reserved = {"movies/film (2).mkv"}
+        chosen = compute_unique_auto_rename_output(
+            "movies/Film.mkv", storage_dir, reserved_rel_paths=reserved
+        )
+        assert chosen == "movies/Film (3).mkv"
+
+        # If caller adds chosen to reserved, next call picks (4)
+        reserved.add(chosen.lower())
+        chosen2 = compute_unique_auto_rename_output(
+            "movies/Film.mkv", storage_dir, reserved_rel_paths=reserved
+        )
+        assert chosen2 == "movies/Film (4).mkv"
+
+    def test_eng4_disk_baseline_scan_skips_hidden_staging_symlinks_and_non_media(
+        self, tmp_path: Path
+    ) -> None:
+        storage_dir = tmp_path / "storage"
+        dl = storage_dir / "downloads"
+        sub = dl / "nested"
+        hidden_dir = dl / ".mkvforge_split_abc123"
+        dot_dir = dl / ".hidden"
+        for d in (dl, sub, hidden_dir, dot_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Valid media files
+        (dl / "Movie.mkv").write_bytes(b"mkv1")
+        (dl / "Clip.MP4").write_bytes(b"mp41")
+        (sub / "Episode.mkv").write_bytes(b"mkv2")
+
+        # Must ALL be skipped:
+        (dl / ".DS_Store").write_bytes(b"ds")
+        (dl / ".hidden_movie.mkv").write_bytes(b"hid")
+        (dl / "partial.mkv.tmp").write_bytes(b"tmp")
+        (dl / "readme.txt").write_bytes(b"txt")
+        (dl / "subs.srt").write_bytes(b"srt")
+        (hidden_dir / "part_01.mkv").write_bytes(b"staging")
+        (dot_dir / "secret.mkv").write_bytes(b"dotdir")
+
+        # Symlink to outside media file must be skipped
+        outside = tmp_path / "outside.mkv"
+        outside.write_bytes(b"outside")
+        (dl / "linked.mkv").symlink_to(outside)
+
+        # Non-recursive scan: only top-level valid media files
+        top_rows = scan_disk_baseline_files_sync(
+            "/downloads", storage_dir, include_subfolders=False
+        )
+        top_paths = {r["filepath"] for r in top_rows}
+        assert top_paths == {"downloads/Movie.mkv", "downloads/Clip.MP4"}
+        for r in top_rows:
+            assert r["size_bytes"] > 0
+            assert r["mtime"] > 0
+
+        # Recursive scan: includes nested/Episode.mkv, still excludes staging/hidden/symlinks/non-media
+        rec_rows = scan_disk_baseline_files_sync(
+            "/downloads", storage_dir, include_subfolders=True
+        )
+        rec_paths = {r["filepath"] for r in rec_rows}
+        assert rec_paths == {
+            "downloads/Movie.mkv",
+            "downloads/Clip.MP4",
+            "downloads/nested/Episode.mkv",
+        }
+
+        # Missing directory returns [] safely without raising
+        assert (
+            scan_disk_baseline_files_sync(
+                "/does-not-exist", storage_dir, include_subfolders=True
+            )
+            == []
+        )
+
+    def test_eng6_template_save_as_requires_valid_destination_folder(self) -> None:
+        # Missing destination_folder on save_as MUST fail validation
+        with pytest.raises(ValidationError):
+            JobTemplateUpsertRequest(
+                name="Bad SaveAs",
+                rule=BatchRuleSpec(output_mode="save_as", destination_folder=None),
+            )
+
+        # Blank destination_folder on save_as MUST fail validation
+        with pytest.raises(ValidationError):
+            JobTemplateUpsertRequest(
+                name="Blank SaveAs",
+                rule=BatchRuleSpec(output_mode="save_as", destination_folder="   "),
+            )
+
+        # Path traversal destination_folder on save_as MUST fail validation
+        with pytest.raises(ValidationError):
+            JobTemplateUpsertRequest(
+                name="Escape SaveAs",
+                rule=BatchRuleSpec(output_mode="save_as", destination_folder="/movies/../etc"),
+            )
+
+        # Valid save_as destination_folder succeeds and normalizes
+        ok = JobTemplateUpsertRequest(
+            name="Good SaveAs",
+            rule=BatchRuleSpec(output_mode="save_as", destination_folder="movies/ready/"),
+        )
+        assert ok.rule.destination_folder == "/movies/ready"
+
+        # Non-save_as modes do not require destination_folder
+        ok_replace = JobTemplateUpsertRequest(
+            name="Replace OK",
+            rule=BatchRuleSpec(output_mode="replace", destination_folder=None),
+        )
+        assert ok_replace.rule.output_mode == "replace"
+
+    def test_eng6_bulk_rule_stats_and_latest_visible_runs(self, tmp_path: Path) -> None:
+        settings = _make_settings(tmp_path)
+        db = DatabaseManager(settings.db_path)
+        db.initialize()
+        tpl_repo = TemplateRepository(db)
+        inbox_repo = InboxRuleRepository(db)
+        tid = _create_template(tpl_repo, name="Clean", output_mode="save_as", destination_folder="/movies")
+        r1 = inbox_repo.create_rule(name="R1", folder_path="/dl1", template_id=tid)
+        r2 = inbox_repo.create_rule(name="R2", folder_path="/dl2", template_id=tid)
+        id1, id2 = int(r1["id"]), int(r2["id"])
+
+        # R1: 1 baselined (internal, hidden from latest visible), 1 queued, 1 conflict (most recent)
+        inbox_repo.record_run(
+            rule_id=id1,
+            filepath="dl1/old.mkv",
+            filename="old.mkv",
+            size_bytes=10,
+            mtime=1.0,
+            template_updated_at="t1",
+            outcome=AppConstants.INBOX_OUTCOME_BASELINE,
+            reason="baselined",
+        )
+        inbox_repo.record_run(
+            rule_id=id1,
+            filepath="dl1/ok.mkv",
+            filename="ok.mkv",
+            size_bytes=20,
+            mtime=2.0,
+            template_updated_at="t1",
+            outcome=AppConstants.INBOX_OUTCOME_QUEUED,
+            reason="queued",
+            job_id="job-1",
+        )
+        inbox_repo.record_run(
+            rule_id=id1,
+            filepath="dl1/dup.mkv",
+            filename="dup.mkv",
+            size_bytes=30,
+            mtime=3.0,
+            template_updated_at="t1",
+            outcome=AppConstants.INBOX_OUTCOME_CONFLICT,
+            reason="conflict",
+            job_id="job-2",
+        )
+        # R2: only output_of_rule (internal, should NOT show as latest visible run)
+        inbox_repo.record_run(
+            rule_id=id2,
+            filepath="dl2/echo.mkv",
+            filename="echo.mkv",
+            size_bytes=40,
+            mtime=4.0,
+            template_updated_at="t1",
+            outcome=AppConstants.INBOX_OUTCOME_OUTPUT,
+            reason="echo",
+        )
+
+        stats_map = inbox_repo.get_all_rule_stats()
+        assert stats_map[id1]["queued"] == 1
+        assert stats_map[id1]["conflict"] == 1
+        assert stats_map[id1]["skipped"] == 0  # baseline_ignored not counted as visible skipped
+        assert stats_map[id2]["queued"] == 0
+
+        latest_map = inbox_repo.get_latest_visible_runs_by_rule()
+        assert id1 in latest_map
+        assert latest_map[id1]["filename"] == "dup.mkv"
+        assert latest_map[id1]["outcome"] == AppConstants.INBOX_OUTCOME_CONFLICT
+        assert id2 not in latest_map
+
+        # Also verify get_rule_id_for_job lookup
+        assert inbox_repo.get_rule_id_for_job("job-1") == id1
+        assert inbox_repo.get_rule_id_for_job("unknown-manual-job") is None
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js runtime not installed")
+    def test_ux1_ux3_ux4_frontend_vm_helpers(self) -> None:
+        script = f"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const sandbox = {{
+  window: null,
+  MKVForgeApi: {{}},
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(CONSTANTS_JS))}, "utf8"), sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(BATCH_JS))}, "utf8"), sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(TEMPLATES_CTRL_JS))}, "utf8"), sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(INBOX_CTRL_JS))}, "utf8"), sandbox);
+
+const TC = sandbox.MKVForgeTemplatesController;
+
+// UX #1: includeOutput=false hides template's overridden output & Deletes original chips
+const baseRule = {{
+  audio: {{
+    enabled: true,
+    target_codec: "aac",
+    bitrate: "256k",
+    source_language_mode: "custom",
+    custom_source_language: "jpn",
+  }},
+  output_mode: "save_as",
+  destination_folder: "/archive",
+  delete_original: true,
+}};
+const withOutput = TC.buildTemplateSummaryChips(baseRule, {{ includeOutput: true }});
+assert.ok(withOutput.some((c) => c.label.includes("Save to /archive")));
+assert.ok(withOutput.some((c) => c.label === "Deletes original"));
+// UX #3: custom source language appears in audio chip
+assert.ok(withOutput.some((c) => c.label.includes("AAC 256k") && c.label.includes("jpn")));
+
+const withoutOutput = TC.buildTemplateSummaryChips(baseRule, {{ includeOutput: false }});
+assert.ok(!withoutOutput.some((c) => c.label.includes("Save to")));
+assert.ok(!withoutOutput.some((c) => c.label === "Deletes original"));
+assert.ok(withoutOutput.some((c) => c.label.includes("AAC 256k")));
+
+// UX #1 & #4: inboxRuleDraftEffectiveSummary & cross-navigation helpers
+let loadedInbox = false;
+let loadedTemplates = false;
+const app = {{
+  activeSettingsSection: "templates",
+  mobileSettingsSection: "templates",
+  batchTemplates: [
+    {{ id: "user:5", template_id: 5, name: "Archive", rule: baseRule }},
+  ],
+  inboxState: {{
+    rules: [
+      {{ id: 1, name: "Downloads", folder_path: "/downloads", template_id: 5 }},
+      {{ id: 2, name: "Anime", folder_path: "/anime", template_id: 5 }},
+    ],
+  }},
+  inboxRuleModal: {{
+    templateId: 5,
+    outputModeOverride: "inherit",
+    destinationFolderOverride: "",
+    deleteOriginalOverride: false,
+  }},
+  ...TC.createMethods(),
+  ...sandbox.MKVForgeInboxController.createMethods(),
+  async loadInboxRules() {{ loadedInbox = true; }},
+  async loadBatchTemplates() {{ loadedTemplates = true; }},
+}};
+
+// Inherit mode reflects template destination + delete_original
+const effInherit = app.inboxRuleDraftEffectiveSummary();
+assert.ok(effInherit.label.includes("/archive"));
+assert.strictEqual(effInherit.deleteOriginal, true);
+assert.strictEqual(effInherit.isOverride, false);
+
+// Override to save_as /movies without delete_original
+app.inboxRuleModal.outputModeOverride = "save_as";
+app.inboxRuleModal.destinationFolderOverride = "/movies";
+app.inboxRuleModal.deleteOriginalOverride = false;
+const effOverride = app.inboxRuleDraftEffectiveSummary();
+assert.strictEqual(effOverride.label, "Save to /movies");
+assert.strictEqual(effOverride.deleteOriginal, false);
+assert.strictEqual(effOverride.isOverride, true);
+
+// UX #4: templateUsageTooltip lists rule names & cross-links switch sections
+const tip = app.templateUsageTooltip(5);
+assert.ok(tip.includes("Downloads") && tip.includes("Anime"));
+
+app.openAutomationSettingsSection();
+assert.strictEqual(app.activeSettingsSection, "automation");
+assert.strictEqual(app.mobileSettingsSection, "automation");
+assert.strictEqual(loadedInbox, true);
+
+app.openTemplatesSettingsSection();
+assert.strictEqual(app.activeSettingsSection, "templates");
+assert.strictEqual(app.mobileSettingsSection, "templates");
+assert.strictEqual(loadedTemplates, true);
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"

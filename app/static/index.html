@@ -43,7 +43,7 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.6" />
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.7" />
   <script defer src="/static/js/constants.js?v=0.1.0-p19.23"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
@@ -64,9 +64,9 @@
   <script defer src="/static/js/batch.js?v=0.1.0-p19.15"></script>
   <script defer src="/static/js/nav_history.js?v=0.1.0-p19.7"></script>
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
-  <script defer src="/static/js/inbox_controller.js?v=0.1.0-p19.3"></script>
-  <script defer src="/static/js/templates_controller.js?v=0.1.0-p19.2"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.26"></script>
+  <script defer src="/static/js/inbox_controller.js?v=0.1.0-p19.4"></script>
+  <script defer src="/static/js/templates_controller.js?v=0.1.0-p19.3"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.27"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -1294,26 +1294,36 @@
                     @click="openInboxRuleRunsModal(inboxActiveFolderRule().rule)"
                     :title="(() => {
                       const active = inboxActiveFolderRule();
-                      const eff = inboxRuleEffectiveSummary(active.rule);
+                      const r = active.rule;
+                      const eff = inboxRuleEffectiveSummary(r);
                       const prefix = active.inherited
-                        ? `Inherited automation rule '${active.rule.name}' from ${active.rule.folder_path}`
-                        : `Automation rule '${active.rule.name}' (${active.rule.enabled ? 'active' : 'paused'})`;
+                        ? `Inherited automation rule '${r.name}' from ${r.folder_path}`
+                        : `Automation rule '${r.name}' (${r.enabled ? 'active' : 'paused'})`;
                       const delNote = eff.deleteOriginal ? ' · Deletes original' : '';
-                      return `${prefix} · ${eff.label}${delNote}`;
+                      const missingNote = r.folder_exists === false ? ' · Watched folder missing on disk' : '';
+                      const conflictCount = (r.stats && r.stats.conflict) || 0;
+                      const conflictNote = conflictCount > 0 ? ` · ${conflictCount} ${conflictCount === 1 ? 'conflict' : 'conflicts'}` : '';
+                      return `${prefix} · ${eff.label}${delNote}${missingNote}${conflictNote}`;
                     })()"
-                    class="inline-flex max-w-[260px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
-                    :class="inboxActiveFolderRule().rule.enabled
+                    class="inline-flex max-w-[320px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+                    :class="(inboxActiveFolderRule().rule.enabled && inboxActiveFolderRule().rule.folder_exists !== false && !((inboxActiveFolderRule().rule.stats && inboxActiveFolderRule().rule.stats.conflict) > 0))
                       ? 'border-[var(--color-status-ok-border)] bg-[var(--color-status-ok-bg)] text-[var(--color-status-ok)]'
                       : 'border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] text-[var(--color-status-warn)]'">
                     <span class="h-1.5 w-1.5 shrink-0 rounded-full"
-                      :class="inboxActiveFolderRule().rule.enabled ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
+                      :class="(inboxActiveFolderRule().rule.enabled && inboxActiveFolderRule().rule.folder_exists !== false && !((inboxActiveFolderRule().rule.stats && inboxActiveFolderRule().rule.stats.conflict) > 0))
+                        ? 'bg-[var(--color-status-ok)]'
+                        : 'bg-[var(--color-status-warn)]'"
                       aria-hidden="true"></span>
                     <span class="truncate"
                       x-text="(() => {
                         const r = inboxActiveFolderRule().rule;
                         const eff = inboxRuleEffectiveSummary(r);
                         const base = `${r.enabled ? 'Auto' : 'Paused'}: ${r.template_name}`;
-                        return eff.dest ? `${base} → ${eff.dest}` : base;
+                        const withDest = eff.dest ? `${base} → ${eff.dest}` : base;
+                        if (r.folder_exists === false) return `${withDest} · Folder missing`;
+                        const conflictCount = (r.stats && r.stats.conflict) || 0;
+                        if (conflictCount > 0) return `${withDest} · ${conflictCount} conflict`;
+                        return withDest;
                       })()"></span>
                   </button>
                 </template>
@@ -5013,9 +5023,11 @@
                                 <div class="min-w-0 flex-1 space-y-1">
                                   <div class="flex flex-wrap items-center gap-2">
                                     <p class="truncate text-xs font-semibold text-ink-primary" x-text="tpl.name"></p>
-                                    <span x-show="templateUsageCount(tpl.template_id) > 0"
-                                      class="ui-status ui-status-ok ui-num text-[11px]"
-                                      x-text="`Used by ${templateUsageCount(tpl.template_id)} ${templateUsageCount(tpl.template_id) === 1 ? 'rule' : 'rules'}`"></span>
+                                    <button type="button" x-show="templateUsageCount(tpl.template_id) > 0"
+                                      @click="openAutomationSettingsSection()"
+                                      :title="templateUsageTooltip(tpl.template_id)"
+                                      class="ui-status ui-status-ok ui-num text-[11px] cursor-pointer transition hover:opacity-85"
+                                      x-text="`Used by ${templateUsageCount(tpl.template_id)} ${templateUsageCount(tpl.template_id) === 1 ? 'rule' : 'rules'}`"></button>
                                   </div>
                                   <p x-show="tpl.description" class="text-xs text-ink-secondary" x-text="tpl.description"></p>
                                 </div>
@@ -5525,12 +5537,16 @@
                               automatically after settling.
                             </p>
                           </div>
-                          <button type="button" @click="openInboxRuleEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
-                            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
-                            </svg>
-                            <span>New Rule</span>
-                          </button>
+                          <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button type="button" @click="openTemplatesSettingsSection()"
+                              class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">Manage Templates</button>
+                            <button type="button" @click="openInboxRuleEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
+                              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
+                              </svg>
+                              <span>New Rule</span>
+                            </button>
+                          </div>
                         </div>
 
                         <!-- Watcher Mode Off Warning -->
@@ -5571,12 +5587,13 @@
                                 <div class="min-w-0 flex-1 space-y-1">
                                   <div class="flex flex-wrap items-center gap-2">
                                     <span class="h-2 w-2 shrink-0 rounded-full"
-                                      :class="rule.enabled ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
+                                      :class="(rule.enabled && rule.folder_exists !== false) ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
                                       aria-hidden="true"></span>
                                     <p class="truncate text-xs font-semibold text-ink-primary" x-text="rule.name"></p>
                                     <span class="ui-tag font-mono text-[11px]"
                                       x-text="rule.include_subfolders ? `${rule.folder_path}/**` : rule.folder_path"></span>
                                     <span x-show="!rule.enabled" class="ui-status ui-status-warn text-[11px]">Paused</span>
+                                    <span x-show="rule.folder_exists === false" class="ui-status ui-status-warn text-[11px]">Folder missing</span>
                                   </div>
                                   <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-secondary">
                                     <span>Template: <span class="font-medium text-ink-primary" x-text="rule.template_name"></span></span>
@@ -5588,6 +5605,16 @@
                                     <span x-show="inboxRuleEffectiveSummary(rule).deleteOriginal"
                                       class="ui-status ui-status-warn text-[11px]">Deletes original</span>
                                   </div>
+                                  <button type="button" x-show="rule.last_run_filename"
+                                    @click="openInboxRuleRunsModal(rule)"
+                                    class="inline-flex max-w-full items-center gap-1.5 text-left text-[11px] text-ink-secondary transition hover:text-ink-primary">
+                                    <span class="shrink-0 text-ink-muted">Last:</span>
+                                    <span class="min-w-0 truncate font-mono text-ink-primary" x-text="rule.last_run_filename"></span>
+                                    <span class="shrink-0" :class="inboxOutcomeBadgeClass(rule.last_run_outcome)"
+                                      x-text="inboxOutcomeLabel(rule.last_run_outcome)"></span>
+                                    <span x-show="rule.last_run_at" class="shrink-0 font-mono text-ink-muted"
+                                      x-text="Fmt.formatRelativeTime(rule.last_run_at)"></span>
+                                  </button>
                                 </div>
 
                                 <!-- Enable / Pause Toggle -->
@@ -5613,6 +5640,10 @@
                                 </div>
 
                                 <div class="flex flex-wrap items-center gap-1.5">
+                                  <button type="button" @click="executeInboxRuleRunNow(rule.id)"
+                                    :disabled="inboxState && inboxState.runningRuleId === rule.id"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary"
+                                    x-text="(inboxState && inboxState.runningRuleId === rule.id) ? 'Running…' : 'Run Now'"></button>
                                   <button type="button" @click="openInboxRuleDryRun(rule)"
                                     class="ui-btn ui-btn-xs ui-btn-secondary">Dry-Run</button>
                                   <button type="button" @click="openInboxRuleRunsModal(rule)"
@@ -10973,7 +11004,9 @@
               <template x-if="selectedInboxTemplate()">
                 <div class="rounded-ui-sm border border-subtle bg-inset/60 px-3 py-2 text-xs text-ink-secondary space-y-1">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <template x-for="(chip, ci) in templateSummaryChips(selectedInboxTemplate())" :key="`rule-tpl-chip-${ci}`">
+                    <template
+                      x-for="(chip, ci) in templateSummaryChips(selectedInboxTemplate(), { includeOutput: inboxRuleModal.outputModeOverride === C.INBOX.OUTPUT_MODE_INHERIT })"
+                      :key="`rule-tpl-chip-${ci}`">
                       <span class="text-[11px]"
                         :title="chip.title || chip.label"
                         :class="chip.tone === 'warn'
@@ -11028,6 +11061,17 @@
                     </p>
                   </div>
                 </label>
+              </div>
+
+              <!-- Effective Output Strip -->
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-surface px-3 py-2 text-[11px]">
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span class="shrink-0 font-medium text-ink-secondary">Effective output:</span>
+                  <span class="min-w-0 truncate font-mono text-ink-primary"
+                    x-text="inboxRuleDraftEffectiveSummary().label"></span>
+                </div>
+                <span x-show="inboxRuleDraftEffectiveSummary().deleteOriginal"
+                  class="ui-status ui-status-warn shrink-0 text-[11px]">Deletes original</span>
               </div>
             </div>
 
@@ -11247,14 +11291,28 @@
       <template x-if="inboxRunsModal">
         <div x-show="inboxRunsModal" x-transition class="ui-sheet relative z-10 flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden">
           <!-- Header -->
-          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
-            <div class="min-w-0">
-              <h3 class="truncate text-sm font-semibold text-ink-primary"
-                x-text="`Activity Log: ${inboxRunsModal.rule.name}`"></h3>
+          <div class="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-subtle bg-surface px-5 py-4 sm:px-6">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="truncate text-sm font-semibold text-ink-primary"
+                  x-text="`Activity Log: ${inboxRunsModal.rule.name}`"></h3>
+                <span x-show="!inboxRunsModal.rule.enabled" class="ui-status ui-status-warn text-[11px]">Paused</span>
+                <span x-show="inboxRunsModal.rule.folder_exists === false"
+                  class="ui-status ui-status-warn text-[11px]">Folder missing</span>
+              </div>
               <p class="mt-0.5 truncate font-mono text-xs text-ink-secondary"
                 x-text="`${inboxRunsModal.rule.folder_path} → ${inboxRunsModal.rule.template_name}`"></p>
             </div>
-            <div class="flex shrink-0 items-center gap-1.5">
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button type="button" @click="executeInboxRuleRunNow(inboxRunsModal.rule.id)"
+                :disabled="inboxState && inboxState.runningRuleId === inboxRunsModal.rule.id"
+                class="ui-btn ui-btn-xs ui-btn-primary"
+                x-text="(inboxState && inboxState.runningRuleId === inboxRunsModal.rule.id) ? 'Running…' : 'Run Now'"></button>
+              <button type="button" @click="openInboxRuleDryRun(inboxRunsModal.rule); closeInboxRunsModal();"
+                class="ui-btn ui-btn-xs ui-btn-secondary">Dry-Run</button>
+              <button type="button" @click="toggleInboxRuleEnabled(inboxRunsModal.rule)"
+                class="ui-btn ui-btn-xs ui-btn-secondary"
+                x-text="inboxRunsModal.rule.enabled ? 'Pause' : 'Resume'"></button>
               <button type="button" @click="openInboxRuleEditor(inboxRunsModal.rule); closeInboxRunsModal();"
                 class="ui-btn ui-btn-xs ui-btn-secondary">Edit Rule</button>
               <button type="button" @click="openInboxRuleRunsModal(inboxRunsModal.rule)"
@@ -11448,14 +11506,31 @@
                     </div>
                   </div>
 
-                  <div x-show="templateBitrateOptions().length > 0" class="space-y-1">
-                    <label for="tpl-audio-bitrate" class="block text-xs font-medium text-ink-secondary">Bitrate</label>
-                    <select id="tpl-audio-bitrate" x-model="templateModal.rule.audio.bitrate"
-                      class="ui-select w-full font-mono text-xs">
-                      <template x-for="br in templateBitrateOptions()" :key="`tpl-br-${br}`">
-                        <option :value="br" x-text="br"></option>
-                      </template>
-                    </select>
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div x-show="templateBitrateOptions().length > 0" class="space-y-1">
+                      <label for="tpl-audio-bitrate" class="block text-xs font-medium text-ink-secondary">Bitrate</label>
+                      <select id="tpl-audio-bitrate" x-model="templateModal.rule.audio.bitrate"
+                        class="ui-select w-full font-mono text-xs">
+                        <template x-for="br in templateBitrateOptions()" :key="`tpl-br-${br}`">
+                          <option :value="br" x-text="br"></option>
+                        </template>
+                      </select>
+                    </div>
+                    <div class="space-y-1">
+                      <label for="tpl-audio-source-mode" class="block text-xs font-medium text-ink-secondary">Source Audio</label>
+                      <div class="flex items-center gap-2">
+                        <select id="tpl-audio-source-mode" x-model="templateModal.rule.audio.source_language_mode"
+                          class="ui-select min-w-0 flex-1 text-xs">
+                          <option value="preferred">Preferred language</option>
+                          <option value="first_audio">First audio track</option>
+                          <option value="custom">Specific language</option>
+                        </select>
+                        <input x-show="templateModal.rule.audio.source_language_mode === 'custom'"
+                          type="text" x-model="templateModal.rule.audio.custom_source_language"
+                          maxlength="16" placeholder="jpn" aria-label="Custom source audio language"
+                          class="ui-input w-20 shrink-0 font-mono text-xs" />
+                      </div>
+                    </div>
                   </div>
 
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-primary">
@@ -11636,6 +11711,21 @@
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Live Template Summary Preview Strip -->
+          <div class="shrink-0 border-t border-subtle bg-inset/50 px-5 py-2.5 sm:px-6">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] font-medium text-ink-muted mr-1">Summary:</span>
+              <template x-for="(chip, ci) in templateSummaryChips({ rule: templateModal.rule })" :key="`tpl-live-chip-${ci}`">
+                <span class="text-[11px]"
+                  :title="chip.title || chip.label"
+                  :class="chip.tone === 'warn'
+                    ? 'ui-status ui-status-warn'
+                    : (chip.tone === 'info' ? 'ui-status ui-status-info' : 'ui-tag')"
+                  x-text="chip.label"></span>
+              </template>
             </div>
           </div>
 

@@ -29,6 +29,12 @@
         this.inboxDeleteModal = null;
       },
       openInboxRuleEditorForFolder: () => Promise.resolve(),
+      openTemplatesSettingsSection() {},
+      inboxRuleDraftEffectiveSummary: () => ({
+        label: "Replace in place",
+        deleteOriginal: false,
+        isOverride: false,
+      }),
     }),
   };
   const TemplatesCtrl = global.MKVForgeTemplatesController || {
@@ -42,6 +48,8 @@
       openTemplateEditor() {},
       templateUsageCount: () => 0,
       templateUsageRules: () => [],
+      templateUsageTooltip: () => "",
+      openAutomationSettingsSection() {},
       templateSummaryChips: () => [],
     }),
   };
@@ -720,6 +728,7 @@
         rules: [],
         watchMode: "watch",
         watcherActive: false,
+        runningRuleId: null,
       },
       inboxRuleModal: null,
       inboxDryRunModal: null,

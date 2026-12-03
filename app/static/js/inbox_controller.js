@@ -190,6 +190,59 @@
         );
       },
 
+      openTemplatesSettingsSection() {
+        this.activeSettingsSection = C.SETTINGS_SECTIONS.TEMPLATES;
+        this.mobileSettingsSection = C.SETTINGS_SECTIONS.TEMPLATES;
+        if (typeof this.loadBatchTemplates === "function") {
+          this.loadBatchTemplates();
+        }
+      },
+
+      inboxRuleDraftEffectiveSummary() {
+        const modal = this.inboxRuleModal;
+        if (!modal) {
+          return { label: "Replace in place", deleteOriginal: false, isOverride: false };
+        }
+        const rawMode = String(modal.outputModeOverride || C.INBOX.OUTPUT_MODE_INHERIT);
+        if (rawMode !== C.INBOX.OUTPUT_MODE_INHERIT) {
+          if (rawMode === C.EDITOR.OUTPUT_SAVE_AS) {
+            const dest = String(modal.destinationFolderOverride || "").trim();
+            return {
+              label: dest ? `Save to ${dest}` : "Save to folder (choose destination)",
+              deleteOriginal: Boolean(modal.deleteOriginalOverride),
+              isOverride: true,
+            };
+          }
+          if (rawMode === C.EDITOR.OUTPUT_KEEP_BOTH) {
+            return { label: "Keep both (.remux.mkv)", deleteOriginal: false, isOverride: true };
+          }
+          return { label: "Replace in place", deleteOriginal: false, isOverride: true };
+        }
+        const tpl = this.selectedInboxTemplate();
+        const rule = tpl && tpl.rule ? tpl.rule : {};
+        const mode = String(rule.output_mode || C.EDITOR.OUTPUT_REPLACE);
+        if (mode === C.EDITOR.OUTPUT_SAVE_AS) {
+          const dest = rule.destination_folder || null;
+          return {
+            label: dest ? `Save to ${dest} (from template)` : "Save to folder (from template)",
+            deleteOriginal: Boolean(rule.delete_original),
+            isOverride: false,
+          };
+        }
+        if (mode === C.EDITOR.OUTPUT_KEEP_BOTH) {
+          return {
+            label: "Keep both (.remux.mkv) (from template)",
+            deleteOriginal: false,
+            isOverride: false,
+          };
+        }
+        return {
+          label: "Replace in place (from template)",
+          deleteOriginal: false,
+          isOverride: false,
+        };
+      },
+
       inboxRuleEffectiveSummary(rule) {
         if (!rule) {
           return {
@@ -324,6 +377,13 @@
           this.inboxState.rules = (this.inboxState.rules || []).map((r) =>
             Number(r.id) === Number(rule.id) ? updated : r
           );
+          if (
+            this.inboxRunsModal &&
+            this.inboxRunsModal.rule &&
+            Number(this.inboxRunsModal.rule.id) === Number(rule.id)
+          ) {
+            this.inboxRunsModal.rule = updated;
+          }
           this.showToast(
             nextEnabled
               ? `Resumed rule "${updated.name}".`
@@ -403,10 +463,21 @@
       async executeInboxRuleRunNow(ruleId) {
         const modal = this.inboxDryRunModal;
         if (modal) modal.running = true;
+        if (this.inboxState) this.inboxState.runningRuleId = Number(ruleId);
         try {
           const res = await Api.runInboxRuleNow(ruleId, []);
           this.closeInboxDryRunModal();
           await this.loadInboxRules();
+          if (
+            this.inboxRunsModal &&
+            this.inboxRunsModal.rule &&
+            Number(this.inboxRunsModal.rule.id) === Number(ruleId)
+          ) {
+            const refreshedRule =
+              (this.inboxState.rules || []).find((r) => Number(r.id) === Number(ruleId)) ||
+              this.inboxRunsModal.rule;
+            await this.openInboxRuleRunsModal(refreshedRule);
+          }
           if (res.enqueued_count > 0) {
             this.showToast(
               `Queued ${res.enqueued_count} ${res.enqueued_count === 1 ? "file" : "files"} from automation rule.`,
@@ -430,6 +501,7 @@
           if (this.inboxDryRunModal) {
             this.inboxDryRunModal.running = false;
           }
+          if (this.inboxState) this.inboxState.runningRuleId = null;
         }
       },
 

@@ -58,8 +58,9 @@
     return "Replace in place";
   }
 
-  function buildTemplateSummaryChips(rule) {
+  function buildTemplateSummaryChips(rule, options = {}) {
     if (!rule || typeof rule !== "object") return [];
+    const includeOutput = options.includeOutput !== false;
     const chips = [];
     const audio = rule.audio && typeof rule.audio === "object" ? rule.audio : {};
     const container = rule.container && typeof rule.container === "object" ? rule.container : {};
@@ -75,11 +76,18 @@
           ? ` ${audio.bitrate}`
           : "";
       const verb = audio.drop_source_track ? "Replace →" : "Add";
+      const srcMode = String(audio.source_language_mode || C.BATCH.AUDIO_LANG_MODE_PREFERRED);
+      const srcNote =
+        srcMode === C.BATCH.AUDIO_LANG_MODE_CUSTOM && audio.custom_source_language
+          ? ` (${String(audio.custom_source_language).trim()})`
+          : srcMode === C.BATCH.AUDIO_LANG_MODE_FIRST
+            ? " (1st track)"
+            : "";
       chips.push({
-        label: `${verb} ${codecLabel}${bitratePart}`,
+        label: `${verb} ${codecLabel}${bitratePart}${srcNote}`,
         title: audio.drop_source_track
-          ? `Convert to ${codecLabel}${bitratePart} and drop source track`
-          : `Add ${codecLabel}${bitratePart} audio track`,
+          ? `Convert to ${codecLabel}${bitratePart}${srcNote} and drop source track`
+          : `Add ${codecLabel}${bitratePart}${srcNote} audio track`,
         tone: "info",
       });
     }
@@ -156,15 +164,17 @@
       });
     }
 
-    // 5. Default output mode & destructive badge
-    const outLabel = _formatOutputModeLabel(rule.output_mode, rule.destination_folder);
-    chips.push({ label: outLabel, title: `Default output: ${outLabel}`, tone: "default" });
-    if (rule.output_mode === C.EDITOR.OUTPUT_SAVE_AS && rule.delete_original) {
-      chips.push({
-        label: "Deletes original",
-        title: "Deletes source file after verified output commit",
-        tone: "warn",
-      });
+    // 5. Default output mode & destructive badge (omitted when Rule Editor overrides output)
+    if (includeOutput) {
+      const outLabel = _formatOutputModeLabel(rule.output_mode, rule.destination_folder);
+      chips.push({ label: outLabel, title: `Default output: ${outLabel}`, tone: "default" });
+      if (rule.output_mode === C.EDITOR.OUTPUT_SAVE_AS && rule.delete_original) {
+        chips.push({
+          label: "Deletes original",
+          title: "Deletes source file after verified output commit",
+          tone: "warn",
+        });
+      }
     }
 
     return chips;
@@ -183,9 +193,24 @@
         return this.templateUsageRules(templateId).length;
       },
 
-      templateSummaryChips(tpl) {
+      templateUsageTooltip(templateId) {
+        const names = this.templateUsageRules(templateId).map((r) => r.name);
+        return names.length > 0
+          ? `Used by: ${names.join(", ")} (click to manage in Automation)`
+          : "";
+      },
+
+      openAutomationSettingsSection() {
+        this.activeSettingsSection = C.SETTINGS_SECTIONS.AUTOMATION;
+        this.mobileSettingsSection = C.SETTINGS_SECTIONS.AUTOMATION;
+        if (typeof this.loadInboxRules === "function") {
+          this.loadInboxRules();
+        }
+      },
+
+      templateSummaryChips(tpl, options = {}) {
         if (!tpl || !tpl.rule) return [];
-        return buildTemplateSummaryChips(tpl.rule);
+        return buildTemplateSummaryChips(tpl.rule, options);
       },
 
       openTemplateEditor(existingTemplate = null, options = {}) {
@@ -300,8 +325,17 @@
         const modal = this.templateModal;
         if (!modal || !this.templateCanSave()) return;
         const rule = Batch.cloneBatchRule(modal.rule, this.userSettings);
-        if (rule.audio && Batch && typeof Batch.normalizeAudioRuleForTargetCodec === "function") {
-          Batch.normalizeAudioRuleForTargetCodec(rule.audio, this.userSettings);
+        if (rule.audio) {
+          if (Batch && typeof Batch.normalizeAudioRuleForTargetCodec === "function") {
+            Batch.normalizeAudioRuleForTargetCodec(rule.audio, this.userSettings);
+          }
+          const cleanCustomSrc = String(rule.audio.custom_source_language || "")
+            .trim()
+            .toLowerCase();
+          rule.audio.custom_source_language =
+            cleanCustomSrc.length >= 2
+              ? cleanCustomSrc
+              : C.EDITOR.DEFAULT_PREFERRED_LANGUAGE || "eng";
         }
         if (rule.track_filter) {
           rule.track_filter.keep_audio_languages = _parseLangCodes(

@@ -600,3 +600,350 @@ class TestInboxRulesApiLifecycleAndGuardrails:
         )
         row2 = api_app.state.media_repo.get_by_id(fid2)
         assert await inbox_service.evaluate_file_for_inbox(row2) == AppConstants.INBOX_OUTCOME_QUEUED
+
+    async def test_eng1_eng2_auto_rename_dry_run_and_concurrent_batch_run_now_deduplicate_outputs(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+    ) -> None:
+        tid = await _create_template_via_api(
+            api_client,
+            name="AutoRenameTpl",
+            output_mode="save_as",
+            destination_folder="/out",
+            delete_original=False,
+        )
+        # Pre-existing file at destination /out/Film.mkv
+        out_file = test_settings.storage_dir / "out" / "Film.mkv"
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"already-there")
+
+        created = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "AutoRenameRule",
+                "folder_path": "/downloads",
+                "include_subfolders": True,
+                "template_id": tid,
+                "min_settle_sec": 0,
+                "collision_policy": "auto_rename",
+            },
+        )
+        assert created.status_code == 201
+        rule_id = created.json()["id"]
+
+        # Two files with the SAME basename in different subfolders of /downloads
+        _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/a/Film.mkv",
+            folder="/downloads/a",
+            filename="Film.mkv",
+        )
+        _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/b/Film.mkv",
+            folder="/downloads/b",
+            filename="Film.mkv",
+        )
+
+        # Eng #1: Dry-Run MUST resolve auto_rename collisions -> enqueue_count == 2, collision_count == 0
+        dry = await api_client.post(f"/api/inbox-rules/{rule_id}/dry-run")
+        assert dry.status_code == 200
+        preview = dry.json()["preview"]
+        assert preview["enqueue_count"] == 2
+        assert preview["collision_count"] == 0
+        dry_outputs = sorted(item["output_rel_path"] for item in preview["items"])
+        assert dry_outputs == ["out/Film (2).mkv", "out/Film (3).mkv"]
+        assert all(item["collision_error"] is None for item in preview["items"])
+
+        # Eng #2: Run Now MUST reserve outputs across the batch -> 2 distinct queued output paths
+        run = await api_client.post(f"/api/inbox-rules/{rule_id}/run-now", json={})
+        assert run.status_code == 202
+        assert run.json()["enqueued_count"] == 2
+        assert run.json()["conflict_count"] == 0
+
+        queued_jobs = api_app.state.job_repo.list_queued()
+        assert len(queued_jobs) == 2
+        queued_outputs = sorted(json.loads(j["config_json"])["output_path"] for j in queued_jobs)
+        assert queued_outputs == ["out/Film (2).mkv", "out/Film (3).mkv"]
+
+        # A third concurrent watcher arrival while jobs 1 & 2 are still queued picks (4).mkv!
+        fid3 = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/c/Film.mkv",
+            folder="/downloads/c",
+            filename="Film.mkv",
+        )
+        row3 = api_app.state.media_repo.get_by_id(fid3)
+        assert await api_app.state.inbox_service.evaluate_file_for_inbox(row3) == AppConstants.INBOX_OUTCOME_QUEUED
+        queued_jobs_after = api_app.state.job_repo.list_queued()
+        all_outputs = sorted(json.loads(j["config_json"])["output_path"] for j in queued_jobs_after)
+        assert all_outputs == ["out/Film (2).mkv", "out/Film (3).mkv", "out/Film (4).mkv"]
+
+    async def test_eng3_lockin1_acyclic_multi_rule_pipeline_cascades_while_manual_jobs_are_stamped(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+    ) -> None:
+        # Stage 1: /downloads -> /staging
+        tid_stage1 = await _create_template_via_api(
+            api_client,
+            name="Stage1",
+            output_mode="save_as",
+            destination_folder="/staging",
+            delete_original=False,
+        )
+        # Stage 2: /staging -> /movies
+        tid_stage2 = await _create_template_via_api(
+            api_client,
+            name="Stage2",
+            output_mode="save_as",
+            destination_folder="/movies",
+            delete_original=False,
+        )
+        r1 = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "Stage1Rule",
+                "folder_path": "/downloads",
+                "template_id": tid_stage1,
+                "min_settle_sec": 0,
+            },
+        )
+        assert r1.status_code == 201
+        r2 = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "Stage2Rule",
+                "folder_path": "/staging",
+                "template_id": tid_stage2,
+                "min_settle_sec": 0,
+            },
+        )
+        assert r2.status_code == 201
+
+        inbox_service = api_app.state.inbox_service
+
+        # 1. File arrives in /downloads -> Stage 1 queues Job 1
+        fid_dl = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/Clip.mkv",
+            folder="/downloads",
+            filename="Clip.mkv",
+        )
+        row_dl = api_app.state.media_repo.get_by_id(fid_dl)
+        assert await inbox_service.evaluate_file_for_inbox(row_dl) == AppConstants.INBOX_OUTCOME_QUEUED
+        stage1_job_id = api_app.state.job_repo.list_queued()[0]["id"]
+
+        # 2. Job 1 finishes and writes staging/Clip.mkv -> record_rule_output_fingerprint(job_id=stage1_job_id)
+        staging_disk = test_settings.storage_dir / "staging" / "Clip.mkv"
+        staging_disk.parent.mkdir(parents=True, exist_ok=True)
+        staging_disk.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 120)
+        st = staging_disk.stat()
+        await inbox_service.record_rule_output_fingerprint("staging/Clip.mkv", job_id=stage1_job_id)
+
+        # 3. Stage 2 MUST pick up staging/Clip.mkv (NOT stamped as output_of_rule for Stage 2!)
+        fid_stg = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="staging/Clip.mkv",
+            folder="/staging",
+            filename="Clip.mkv",
+            size_bytes=st.st_size,
+            mtime=st.st_mtime,
+        )
+        row_stg = api_app.state.media_repo.get_by_id(fid_stg)
+        assert await inbox_service.evaluate_file_for_inbox(row_stg) == AppConstants.INBOX_OUTCOME_QUEUED
+
+        # 4. Contrast: a MANUAL (non-automation) job writing staging/Manual.mkv MUST stamp Stage 2
+        manual_disk = test_settings.storage_dir / "staging" / "Manual.mkv"
+        manual_disk.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 120)
+        mst = manual_disk.stat()
+        await inbox_service.record_rule_output_fingerprint("staging/Manual.mkv", job_id="manual-job-999")
+        fid_manual = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="staging/Manual.mkv",
+            folder="/staging",
+            filename="Manual.mkv",
+            size_bytes=mst.st_size,
+            mtime=mst.st_mtime,
+        )
+        row_manual = api_app.state.media_repo.get_by_id(fid_manual)
+        assert await inbox_service.evaluate_file_for_inbox(row_manual) is None
+
+    async def test_eng4_lockin2_disk_baseline_scan_protects_unindexed_media_and_skips_hidden_staging(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+    ) -> None:
+        # Place an UNINDEXED .mkv on disk and a hidden .mkvforge_split_* staging dir BEFORE rule creation
+        dl_dir = test_settings.storage_dir / "downloads"
+        staging_dir = dl_dir / ".mkvforge_split_tmp1"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        unindexed_file = dl_dir / "OldUnindexed.mkv"
+        unindexed_file.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 200)
+        unindexed_st = unindexed_file.stat()
+        (staging_dir / "chunk.mkv").write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 200)
+
+        tid = await _create_template_via_api(
+            api_client,
+            name="Clean",
+            output_mode="save_as",
+            destination_folder="/out",
+        )
+        created = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "DiskBaselineRule",
+                "folder_path": "/downloads",
+                "include_subfolders": True,
+                "template_id": tid,
+                "min_settle_sec": 0,
+            },
+        )
+        assert created.status_code == 201
+        rule_id = created.json()["id"]
+
+        # Verify disk baseline recorded OldUnindexed.mkv and skipped .mkvforge_split_tmp1/chunk.mkv
+        runs = api_app.state.inbox_repo.list_runs(rule_id, include_internal=True)
+        baselined_paths = {r["filepath"] for r in runs if r["outcome"] == AppConstants.INBOX_OUTCOME_BASELINE}
+        assert "downloads/OldUnindexed.mkv" in baselined_paths
+        assert "downloads/.mkvforge_split_tmp1/chunk.mkv" not in baselined_paths
+
+        # When scanner later indexes OldUnindexed.mkv with its real disk stat, automation MUST NOT enqueue it!
+        fid = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/OldUnindexed.mkv",
+            folder="/downloads",
+            filename="OldUnindexed.mkv",
+            size_bytes=unindexed_st.st_size,
+            mtime=unindexed_st.st_mtime,
+        )
+        row = api_app.state.media_repo.get_by_id(fid)
+        assert await api_app.state.inbox_service.evaluate_file_for_inbox(row) is None
+
+    async def test_eng5_folder_exists_flag_and_folder_rename_rewrites_rule_paths(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+    ) -> None:
+        # Create watched folder on disk
+        watched = test_settings.storage_dir / "downloads" / "IN"
+        watched.mkdir(parents=True, exist_ok=True)
+        out_dir = test_settings.storage_dir / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        tid = await _create_template_via_api(
+            api_client,
+            name="Clean",
+            output_mode="save_as",
+            destination_folder="/out",
+        )
+        created = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "WatchIN",
+                "folder_path": "/downloads/IN",
+                "template_id": tid,
+                "min_settle_sec": 0,
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["folder_exists"] is True
+        rule_id = created.json()["id"]
+
+        # Rename /downloads/IN -> /downloads/Incoming via FileOpsService -> rule path auto-rewritten!
+        api_app.state.file_ops.rename_folder("/downloads/IN", "Incoming")
+        listed = await api_client.get("/api/inbox-rules")
+        assert listed.status_code == 200
+        rules = listed.json()["rules"]
+        rule = next(r for r in rules if r["id"] == rule_id)
+        assert rule["folder_path"] == "/downloads/Incoming"
+        assert rule["folder_exists"] is True
+
+        # Move /downloads/Incoming -> /archive/Incoming -> rule path auto-rewritten again!
+        (test_settings.storage_dir / "archive").mkdir(parents=True, exist_ok=True)
+        api_app.state.file_ops.move_folder("/downloads/Incoming", "/archive")
+        listed_moved = await api_client.get("/api/inbox-rules")
+        rule_moved = next(r for r in listed_moved.json()["rules"] if r["id"] == rule_id)
+        assert rule_moved["folder_path"] == "/archive/Incoming"
+        assert rule_moved["folder_exists"] is True
+
+        # Remove the watched folder on disk -> folder_exists flips to False!
+        (test_settings.storage_dir / "archive" / "Incoming").rmdir()
+        listed_missing = await api_client.get("/api/inbox-rules")
+        rule_missing = next(r for r in listed_missing.json()["rules"] if r["id"] == rule_id)
+        assert rule_missing["folder_exists"] is False
+
+    async def test_ux5_lockin3_conflict_recovery_run_now_reprocesses_after_destination_cleared(
+        self,
+        api_client: httpx.AsyncClient,
+        api_app: Any,
+        test_settings: Settings,
+    ) -> None:
+        tid = await _create_template_via_api(
+            api_client,
+            name="ToAAC",
+            output_mode="save_as",
+            destination_folder="/out",
+            delete_original=False,
+        )
+        created = await api_client.post(
+            "/api/inbox-rules",
+            json={
+                "name": "ConflictRecoverRule",
+                "folder_path": "/downloads/IN",
+                "template_id": tid,
+                "min_settle_sec": 0,
+                "collision_policy": "skip",
+            },
+        )
+        assert created.status_code == 201
+        rule_id = created.json()["id"]
+
+        # Destination already has BigBuckBunny.mkv -> watcher records `conflict`
+        out_file = test_settings.storage_dir / "out" / "BigBuckBunny.mkv"
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"old-output")
+
+        fid = _seed_media_file(
+            api_app,
+            test_settings.storage_dir,
+            rel_filepath="downloads/IN/BigBuckBunny.mkv",
+            folder="/downloads/IN",
+            filename="BigBuckBunny.mkv",
+            size_bytes=4096,
+            mtime=1650000000.0,
+        )
+        row = api_app.state.media_repo.get_by_id(fid)
+        assert await api_app.state.inbox_service.evaluate_file_for_inbox(row) == AppConstants.INBOX_OUTCOME_CONFLICT
+
+        # GET /api/inbox-rules surfaces last_run_filename & last_run_outcome == "conflict"
+        rules_before = (await api_client.get("/api/inbox-rules")).json()["rules"]
+        r_before = next(r for r in rules_before if r["id"] == rule_id)
+        assert r_before["last_run_filename"] == "BigBuckBunny.mkv"
+        assert r_before["last_run_outcome"] == AppConstants.INBOX_OUTCOME_CONFLICT
+        assert r_before["stats"]["conflict"] == 1
+
+        # User deletes ONLY the conflicting destination file (leaves source untouched!) and clicks 1-click Run Now
+        out_file.unlink()
+        run_resp = await api_client.post(f"/api/inbox-rules/{rule_id}/run-now", json={})
+        assert run_resp.status_code == 202
+        assert run_resp.json()["enqueued_count"] == 1
+        assert run_resp.json()["conflict_count"] == 0
+
+        # GET /api/inbox-rules now shows last_run_outcome == "queued"
+        rules_after = (await api_client.get("/api/inbox-rules")).json()["rules"]
+        r_after = next(r for r in rules_after if r["id"] == rule_id)
+        assert r_after["last_run_filename"] == "BigBuckBunny.mkv"
+        assert r_after["last_run_outcome"] == AppConstants.INBOX_OUTCOME_QUEUED

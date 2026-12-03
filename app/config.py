@@ -1394,7 +1394,7 @@ class AppConstants:
     LOG_SLOW_REQUEST_MS: float = 1000.0
     LOG_SLOW_FILES_QUERY_MS: float = 500.0
     LOG_REQUEST_ID_LENGTH: int = 8
-    LOG_QUIET_PATHS: frozenset[str] = frozenset({"/api/health"})
+    LOG_QUIET_PATHS: frozenset[str] = frozenset({"/api/health", "/api/system/metrics"})
     LOG_QUIET_PREFIXES: tuple[str, ...] = ("/static/",)
     LOG_UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access")
     LOG_QUIET_THIRD_PARTY_LOGGERS: tuple[str, ...] = (
@@ -1434,6 +1434,21 @@ class AppConstants:
     INBOX_OUTCOME_BASELINE: str = "baseline_ignored"
     INBOX_OUTCOME_OUTPUT: str = "output_of_rule"
     INBOX_CREATED_BY_PREFIX: str = "Auto: "
+
+    # System & Engine Telemetry (Hybrid Dashboard strip + Jobs live engine pills)
+    SYSTEM_METRICS_CACHE_TTL_SEC: float = 1.0
+    SYSTEM_METRICS_SCRATCH_LOW_FREE_BYTES: int = 20 * 1024 * 1024 * 1024  # 20 GiB
+    SYSTEM_METRICS_SCRATCH_LOW_USED_PERCENT: float = 80.0
+    SYSTEM_METRICS_PRESSURE_WARN_PERCENT: float = 85.0
+    SYSTEM_METRICS_KNOWN_ENGINES: tuple[str, ...] = (
+        "ffmpeg",
+        "mkvmerge",
+        "ffprobe",
+        "mkvpropedit",
+    )
+    SYSTEM_METRICS_SUBPROCESS_TIMEOUT_SEC: float = 2.0
+    SYSTEM_METRICS_STATUS_IDLE: str = "idle"
+    SYSTEM_METRICS_STATUS_BUSY: str = "busy"
 
 
 @dataclass(frozen=True, slots=True)

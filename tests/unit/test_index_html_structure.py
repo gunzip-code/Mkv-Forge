@@ -189,9 +189,9 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.7" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.23" in html
-        assert "/static/js/api.js?v=0.1.0-p19.16" in html
+        assert "/static/css/app.css?v=0.1.0-p19.9" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.25" in html
+        assert "/static/js/api.js?v=0.1.0-p19.17" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.10" in html
         assert "/static/js/split_join_engine.js?v=0.1.0-p19.2" in html
@@ -200,11 +200,14 @@ class TestIndexHtmlStructure:
         assert "/static/js/job_lanes.js?v=0.1.0-p19.8" in html
         assert "/static/js/inbox_controller.js?v=0.1.0-p19.4" in html
         assert "/static/js/templates_controller.js?v=0.1.0-p19.3" in html
+        assert "/static/js/system_metrics_controller.js?v=0.1.0-p19.2" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.27" in html
+        assert "/static/js/app.js?v=0.1.0-p19.29" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
+        assert html.index(
+            "/static/js/system_metrics_controller.js") < html.index("/static/js/app.js")
         assert html.index(
             "/static/js/inbox_controller.js") < html.index("/static/js/app.js")
         assert html.index(
@@ -839,3 +842,22 @@ class TestIndexHtmlStructure:
         assert "templateModal.rule.audio.source_language_mode" in tpl_modal_html
         assert "templateModal.rule.audio.custom_source_language" in tpl_modal_html
         assert "templateSummaryChips({ rule: templateModal.rule })" in tpl_modal_html
+
+        # Hybrid Engine Status Strip (Dashboard) + Live Engine Pills (Jobs) — Option 2 3-segment bars
+        assert "...SystemMetricsCtrl.createMethods()" in app_js
+        assert "metricsCpuBars().appWidthPct" in html
+        assert "metricsCpuBars().otherWidthPct" in html
+        assert "metricsCpuBars().showSeam" in html
+        assert "metricsCpuOtherBarClass()" in html
+        assert "metricsRamBars().appWidthPct" in html
+        assert "metricsRamBars().otherWidthPct" in html
+        assert "metricsRamBars().showSeam" in html
+        assert "metricsRamOtherBarClass()" in html
+        assert "metricsEnginePillLabel(eng)" in html
+        assert "metricsScratchLabel()" in html
+        assert "Other host" in html
+        assert "min-width: 3px;" in html
+        assert "Engine Active" in html
+        assert "Engine Idle" in html
+        assert "dash-eng-" in html
+        assert "jobs-eng-" in html

@@ -2549,5 +2549,53 @@ class InboxRuleRunNowResponse(BaseModel):
     jobs: list[JobItemResponse] = Field(default_factory=list)
 
 
+class EngineProcessMetric(BaseModel):
+    """Aggregated CPU and RSS usage for one active spawned media engine binary."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    count: int = 1
+    cpu_percent: float = 0.0
+    ram_bytes: int = 0
+
+
+class ScratchDiskMetric(BaseModel):
+    """Disk headroom for MKV Forge's effective Stage-1 scratch/temp directory."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path_label: str
+    free_bytes: int = 0
+    total_bytes: int = 0
+    used_percent: float = 0.0
+    is_separate_mount: bool = False
+    is_low: bool = False
+    should_display: bool = False
+
+
+class SystemMetricsResponse(BaseModel):
+    """Live Host Total vs. MKV Forge (app + spawned children) telemetry snapshot."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: Literal["idle", "busy"] = "idle"
+    platform: str = "other"
+    cpu_cores: float = 1.0
+    app_cpu_percent: float = 0.0
+    host_cpu_percent: float = 0.0
+    app_ram_bytes: int = 0
+    app_ram_percent: float = 0.0
+    host_ram_used_bytes: int = 0
+    host_ram_total_bytes: int = 0
+    host_ram_percent: float = 0.0
+    engines: list[EngineProcessMetric] = Field(default_factory=list)
+    active_jobs_count: int = 0
+    queued_jobs_count: int = 0
+    scan_running: bool = False
+    scratch: ScratchDiskMetric | None = None
+    sampled_at: str
+
+
 
 

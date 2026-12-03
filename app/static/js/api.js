@@ -588,6 +588,7 @@
       ),
     getSettings: () => requestJson(API.SETTINGS),
     getSettingsRuntime: () => requestJson(API.SETTINGS_RUNTIME),
+    getSystemMetrics: () => requestJson(API.SYSTEM_METRICS),
     updateSettings: (patch) =>
       requestJson(API.SETTINGS, {
         method: "PATCH",

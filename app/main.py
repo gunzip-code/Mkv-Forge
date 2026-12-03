@@ -28,6 +28,7 @@ from app.api.jobs import router as jobs_router
 from app.api.maintenance import router as maintenance_router
 from app.api.scan import router as scan_router
 from app.api.settings import router as settings_router
+from app.api.system_metrics import router as system_metrics_router
 from app.api.tools import router as tools_router
 from app.api.uploads import router as uploads_router
 from app.config import AppConstants, Settings, load_settings
@@ -55,6 +56,7 @@ from app.services.maintenance_service import MaintenanceService
 from app.services.probe_parser import parse_mkvmerge_json
 from app.services.scanner import LibraryScanner
 from app.services.sse_broker import JobSSEBroker
+from app.services.system_metrics_service import SystemMetricsService
 from app.services.upload_service import UploadService
 from app.services.user_settings import UserSettingsService
 from app.services.watcher import LibraryWatcher
@@ -145,6 +147,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         library_broker=library_broker,
         user_settings_service=user_settings_service,
     )
+    system_metrics_service = SystemMetricsService(
+        settings=resolved_settings,
+        job_repo=job_repo,
+        scanner=scanner,
+        user_settings_service=user_settings_service,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -174,6 +182,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         library_watcher.start()
         inbox_service.start_reconciliation_loop()
         maintenance_service.start_scheduler()
+        await system_metrics_service.warmup()
         logger.info(
             "Starting %s v%s (storage=%s, data=%s, db=%s, watch=%s)",
             AppConstants.APP_NAME,
@@ -217,10 +226,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.user_settings_service = user_settings_service
     application.state.upload_service = upload_service
     application.state.maintenance_service = maintenance_service
+    application.state.system_metrics_service = system_metrics_service
 
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(dashboard_router)
+    application.include_router(system_metrics_router)
     application.include_router(events_router)
     application.include_router(settings_router)
     application.include_router(maintenance_router)

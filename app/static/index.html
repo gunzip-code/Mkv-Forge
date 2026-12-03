@@ -43,12 +43,12 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.7" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.23"></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.9" />
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.25"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.16"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.17"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.2"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
@@ -66,7 +66,8 @@
   <script defer src="/static/js/job_lanes.js?v=0.1.0-p19.8"></script>
   <script defer src="/static/js/inbox_controller.js?v=0.1.0-p19.4"></script>
   <script defer src="/static/js/templates_controller.js?v=0.1.0-p19.3"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.27"></script>
+  <script defer src="/static/js/system_metrics_controller.js?v=0.1.0-p19.2"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.29"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -566,7 +567,7 @@
                     x-text="isScanRunning ? `${scanPercent}% (${scanProgress.scanned}/${scanProgress.total})` : Fmt.formatRelativeTime(dashboard.stats.last_scan_at)"></span>
                 </span>
               </div>
-              <p class="mt-0.5 text-xs text-ink-secondary">Instant library health snapshot from SQLite cache</p>
+              <p class="mt-0.5 text-xs text-ink-secondary">Library health, storage analytics &amp; engine status</p>
             </div>
             <!-- Desktop Action Group: Settings (Left) + Scan Refresh Dropdown (Dashboard) -->
             <div class="hidden md:flex items-center gap-1.5">
@@ -747,6 +748,126 @@
                   </p>
                 </div>
               </button>
+            </div>
+          </div>
+
+          <!-- Compact Engine Status & Host Telemetry Strip (Quiet when idle, subtly expanded when busy) -->
+          <div x-cloak x-show="systemMetrics" class="ui-panel px-4 py-3 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
+              <!-- Engine State Pill -->
+              <div class="flex shrink-0 items-center gap-2">
+                <span class="h-2 w-2 shrink-0 rounded-full"
+                  :class="isSystemMetricsBusy() ? 'bg-accent animate-pulse' : 'bg-[var(--color-status-ok)]'"
+                  aria-hidden="true"></span>
+                <span class="text-xs font-semibold text-ink-primary"
+                  x-text="isSystemMetricsBusy() ? 'Engine Active' : 'Engine Idle'"></span>
+                <span x-show="systemMetrics && systemMetrics.queued_jobs_count > 0"
+                  class="ui-tag ui-num font-mono text-[11px]"
+                  x-text="`${systemMetrics.queued_jobs_count} queued`"></span>
+              </div>
+
+              <!-- 3-Segment CPU & RAM Readouts (MKV Forge | Other Host | Free) -->
+              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-2">
+                <!-- CPU Segmented Meter -->
+                <div class="flex min-w-0 flex-1 basis-[210px] items-center gap-2.5"
+                  :title="metricsCpuTooltip()">
+                  <span class="shrink-0 text-[11px] font-medium text-ink-secondary">CPU</span>
+                  <div class="flex h-2 min-w-[64px] max-w-[128px] flex-1 overflow-hidden rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-subtle)]"
+                    role="progressbar" aria-label="CPU usage" aria-valuemin="0" aria-valuemax="100"
+                    :aria-valuenow="systemMetrics ? Math.round(systemMetrics.app_cpu_percent || 0) : 0">
+                    <div x-show="metricsCpuBars().appWidthPct > 0"
+                      class="h-full shrink-0 bg-accent transition-all duration-300"
+                      :style="`width: ${metricsCpuBars().appWidthPct}%; min-width: 3px;`"></div>
+                    <div x-show="metricsCpuBars().showSeam"
+                      class="h-full w-px shrink-0 bg-surface" aria-hidden="true"></div>
+                    <div x-show="metricsCpuBars().otherWidthPct > 0"
+                      class="h-full shrink-0 transition-all duration-300"
+                      :class="metricsCpuOtherBarClass()"
+                      :style="`width: ${metricsCpuBars().otherWidthPct}%; min-width: 3px;`"></div>
+                  </div>
+                  <span class="ui-num min-w-0 truncate font-mono text-[11px]"
+                    :class="metricsCpuTextClass()"
+                    x-text="metricsCpuLabel()"></span>
+                </div>
+
+                <!-- RAM Segmented Meter -->
+                <div class="flex min-w-0 flex-1 basis-[240px] items-center gap-2.5"
+                  :title="metricsRamTooltip()">
+                  <span class="shrink-0 text-[11px] font-medium text-ink-secondary">RAM</span>
+                  <div class="flex h-2 min-w-[64px] max-w-[128px] flex-1 overflow-hidden rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-subtle)]"
+                    role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100"
+                    :aria-valuenow="systemMetrics ? Math.round(systemMetrics.app_ram_percent || 0) : 0">
+                    <div x-show="metricsRamBars().appWidthPct > 0"
+                      class="h-full shrink-0 bg-accent transition-all duration-300"
+                      :style="`width: ${metricsRamBars().appWidthPct}%; min-width: 3px;`"></div>
+                    <div x-show="metricsRamBars().showSeam"
+                      class="h-full w-px shrink-0 bg-surface" aria-hidden="true"></div>
+                    <div x-show="metricsRamBars().otherWidthPct > 0"
+                      class="h-full shrink-0 transition-all duration-300"
+                      :class="metricsRamOtherBarClass()"
+                      :style="`width: ${metricsRamBars().otherWidthPct}%; min-width: 3px;`"></div>
+                  </div>
+                  <span class="ui-num min-w-0 truncate font-mono text-[11px]"
+                    :class="metricsRamTextClass()"
+                    x-text="metricsRamLabel()"></span>
+                </div>
+              </div>
+
+              <!-- Conditional Scratch Headroom + Always-Visible Micro-Legend + Action Link -->
+              <div class="flex shrink-0 flex-wrap items-center gap-3">
+                <div class="hidden sm:flex items-center gap-2.5 text-[11px] text-ink-muted" aria-hidden="true">
+                  <span class="inline-flex items-center gap-1">
+                    <span class="h-1.5 w-2.5 rounded-full bg-accent"></span>
+                    <span>MKV Forge</span>
+                  </span>
+                  <span class="inline-flex items-center gap-1">
+                    <span class="h-1.5 w-2.5 rounded-full bg-ink-secondary/60"></span>
+                    <span>Other host</span>
+                  </span>
+                  <span class="inline-flex items-center gap-1">
+                    <span class="h-1.5 w-2.5 rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-default)]"></span>
+                    <span>Free</span>
+                  </span>
+                </div>
+                <span x-show="systemMetrics && systemMetrics.scratch && systemMetrics.scratch.should_display"
+                  class="ui-num font-mono text-[11px]"
+                  :class="(systemMetrics && systemMetrics.scratch && systemMetrics.scratch.is_low) ? 'ui-status ui-status-warn' : 'ui-tag'"
+                  :title="systemMetrics && systemMetrics.scratch ? `${systemMetrics.scratch.path_label}: ${Fmt.formatBytes(systemMetrics.scratch.free_bytes)} free of ${Fmt.formatBytes(systemMetrics.scratch.total_bytes)} (${systemMetrics.scratch.used_percent}% used)` : ''"
+                  x-text="metricsScratchLabel()"></span>
+                <button type="button"
+                  @click="isSystemMetricsBusy() ? navigate(C.ROUTES.JOBS) : openSettings(C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE)"
+                  class="text-xs font-medium text-accent transition hover:underline shrink-0"
+                  x-text="isSystemMetricsBusy() ? 'View jobs →' : 'Performance →'"></button>
+              </div>
+            </div>
+
+            <!-- Mobile Micro-Legend (always visible on small viewports) -->
+            <div class="flex sm:hidden flex-wrap items-center gap-3 text-[11px] text-ink-muted" aria-hidden="true">
+              <span class="inline-flex items-center gap-1">
+                <span class="h-1.5 w-2.5 rounded-full bg-accent"></span>
+                <span>MKV Forge</span>
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <span class="h-1.5 w-2.5 rounded-full bg-ink-secondary/60"></span>
+                <span>Other host</span>
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <span class="h-1.5 w-2.5 rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-default)]"></span>
+                <span>Free</span>
+              </span>
+            </div>
+
+            <!-- Subtly Expanded Active Engine Pills (Only visible when busy) -->
+            <div x-show="isSystemMetricsBusy()"
+              class="flex flex-wrap items-center gap-1.5 border-t border-subtle pt-2.5">
+              <span class="text-[11px] font-medium text-ink-secondary mr-0.5">Active engines</span>
+              <template x-for="eng in ((systemMetrics && systemMetrics.engines) || [])" :key="`dash-eng-${eng.name}`">
+                <span class="ui-status ui-status-info ui-num font-mono text-[11px]"
+                  x-text="metricsEnginePillLabel(eng)"></span>
+              </template>
+              <span x-show="!systemMetrics || !systemMetrics.engines || systemMetrics.engines.length === 0"
+                class="ui-tag font-mono text-[11px]"
+                x-text="isScanRunning ? 'Library scan in progress' : 'Job coordinating'"></span>
             </div>
           </div>
 
@@ -3398,6 +3519,75 @@
               </button>
               <button type="button" @click="loadJobs()" class="ui-btn ui-btn-sm ui-btn-secondary">
                 Refresh
+              </button>
+            </div>
+          </div>
+
+          <!-- Live Engine Pills & Host Telemetry Bar (Jobs Page) -->
+          <div x-cloak x-show="systemMetrics"
+            class="ui-panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span class="h-2 w-2 shrink-0 rounded-full"
+                :class="isSystemMetricsBusy() ? 'bg-accent animate-pulse' : 'bg-[var(--color-status-ok)]'"
+                aria-hidden="true"></span>
+              <template x-if="systemMetrics && systemMetrics.engines && systemMetrics.engines.length > 0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <template x-for="eng in systemMetrics.engines" :key="`jobs-eng-${eng.name}`">
+                    <span class="ui-status ui-status-info ui-num font-mono text-[11px]"
+                      x-text="metricsEnginePillLabel(eng)"></span>
+                  </template>
+                </div>
+              </template>
+              <span x-show="!systemMetrics || !systemMetrics.engines || systemMetrics.engines.length === 0"
+                class="text-xs font-medium text-ink-secondary"
+                x-text="isSystemMetricsBusy() ? 'Engine Active' : 'Engine Idle'"></span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <div class="flex min-w-0 items-center gap-2" :title="metricsCpuTooltip()">
+                <span class="shrink-0 text-[11px] font-medium text-ink-secondary">CPU</span>
+                <div class="flex h-2 min-w-[52px] max-w-[84px] flex-1 overflow-hidden rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-subtle)]">
+                  <div x-show="metricsCpuBars().appWidthPct > 0"
+                    class="h-full shrink-0 bg-accent transition-all duration-300"
+                    :style="`width: ${metricsCpuBars().appWidthPct}%; min-width: 3px;`"></div>
+                  <div x-show="metricsCpuBars().showSeam"
+                    class="h-full w-px shrink-0 bg-surface" aria-hidden="true"></div>
+                  <div x-show="metricsCpuBars().otherWidthPct > 0"
+                    class="h-full shrink-0 transition-all duration-300"
+                    :class="metricsCpuOtherBarClass()"
+                    :style="`width: ${metricsCpuBars().otherWidthPct}%; min-width: 3px;`"></div>
+                </div>
+                <span class="ui-num min-w-0 truncate font-mono text-[11px]"
+                  :class="metricsCpuTextClass()"
+                  x-text="metricsCpuLabel()"></span>
+              </div>
+
+              <div class="flex min-w-0 items-center gap-2" :title="metricsRamTooltip()">
+                <span class="shrink-0 text-[11px] font-medium text-ink-secondary">RAM</span>
+                <div class="flex h-2 min-w-[52px] max-w-[84px] flex-1 overflow-hidden rounded-full bg-inset ring-1 ring-inset ring-[var(--color-border-subtle)]">
+                  <div x-show="metricsRamBars().appWidthPct > 0"
+                    class="h-full shrink-0 bg-accent transition-all duration-300"
+                    :style="`width: ${metricsRamBars().appWidthPct}%; min-width: 3px;`"></div>
+                  <div x-show="metricsRamBars().showSeam"
+                    class="h-full w-px shrink-0 bg-surface" aria-hidden="true"></div>
+                  <div x-show="metricsRamBars().otherWidthPct > 0"
+                    class="h-full shrink-0 transition-all duration-300"
+                    :class="metricsRamOtherBarClass()"
+                    :style="`width: ${metricsRamBars().otherWidthPct}%; min-width: 3px;`"></div>
+                </div>
+                <span class="ui-num min-w-0 truncate font-mono text-[11px]"
+                  :class="metricsRamTextClass()"
+                  x-text="metricsRamLabel()"></span>
+              </div>
+
+              <span x-show="systemMetrics && systemMetrics.scratch && systemMetrics.scratch.should_display"
+                class="ui-num font-mono text-[11px]"
+                :class="(systemMetrics && systemMetrics.scratch && systemMetrics.scratch.is_low) ? 'ui-status ui-status-warn' : 'ui-tag'"
+                x-text="metricsScratchLabel()"></span>
+
+              <button type="button" @click="openSettings(C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE)"
+                class="text-xs font-medium text-accent transition hover:underline shrink-0">
+                Performance →
               </button>
             </div>
           </div>

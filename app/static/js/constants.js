@@ -23,6 +23,7 @@ window.MKVForgeConstants = Object.freeze({
     HEALTH: "/api/health",
     AUTH: "/api/auth",
     DASHBOARD: "/api/dashboard",
+    SYSTEM_METRICS: "/api/system/metrics",
     SETTINGS: "/api/settings",
     SETTINGS_RUNTIME: "/api/settings/runtime",
     MAINTENANCE: "/api/maintenance",
@@ -1515,5 +1516,14 @@ window.MKVForgeConstants = Object.freeze({
       ".woff": "font/woff",
       ".woff2": "font/woff2",
     }),
+  }),
+
+  SYSTEM_METRICS: Object.freeze({
+    POLL_BUSY_MS: 2500,
+    POLL_IDLE_MS: 10000,
+    WARN_PERCENT: 85,
+    CRIT_PERCENT: 95,
+    STATUS_IDLE: "idle",
+    STATUS_BUSY: "busy",
   }),
 });

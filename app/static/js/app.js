@@ -53,6 +53,42 @@
       templateSummaryChips: () => [],
     }),
   };
+  const SystemMetricsCtrl = global.MKVForgeSystemMetricsController || {
+    createMethods: () => ({
+      isSystemMetricsBusy: () => false,
+      stopSystemMetricsPolling() {},
+      loadSystemMetrics: () => Promise.resolve(),
+      syncSystemMetricsPolling() {},
+      metricsCpuBars: () => ({
+        appWidthPct: 0,
+        otherWidthPct: 0,
+        freeWidthPct: 100,
+        hostWidthPct: 0,
+        showSeam: false,
+      }),
+      metricsRamBars: () => ({
+        appWidthPct: 0,
+        otherWidthPct: 0,
+        freeWidthPct: 100,
+        hostWidthPct: 0,
+        showSeam: false,
+      }),
+      metricsCpuPressureLevel: () => "normal",
+      metricsRamPressureLevel: () => "normal",
+      metricsCpuOtherBarClass: () => "bg-ink-secondary/60",
+      metricsRamOtherBarClass: () => "bg-ink-secondary/60",
+      metricsCpuTextClass: () => "text-ink-primary",
+      metricsRamTextClass: () => "text-ink-primary",
+      metricsHostCpuHigh: () => false,
+      metricsHostRamHigh: () => false,
+      metricsCpuLabel: () => "CPU —",
+      metricsCpuTooltip: () => "",
+      metricsRamLabel: () => "RAM —",
+      metricsRamTooltip: () => "",
+      metricsEnginePillLabel: () => "",
+      metricsScratchLabel: () => "",
+    }),
+  };
   const FT = global.MKVForgeFolderTree;
   const TS = global.MKVForgeToastStack;
   const NavHistory = global.MKVForgeNavHistory || null;
@@ -737,6 +773,12 @@
       templateModal: null,
       templateDeleteModal: null,
 
+      // System & Engine Telemetry state (Host Total vs. MKV Forge)
+      systemMetrics: null,
+      systemMetricsLoaded: false,
+      _systemMetricsTimer: null,
+      _systemMetricsInFlight: false,
+
       // Scan SSE state
       scanTriggering: false,
       scanProgress: {
@@ -1152,6 +1194,7 @@
         this.loadDashboard();
         this.loadJobs();
         this.loadInboxRules();
+        this.syncSystemMetricsPolling({ immediate: true });
         if (this.route === C.ROUTES.LIBRARY) {
           this.loadLibrary();
         } else if (this.route === C.ROUTES.SETTINGS) {
@@ -4246,6 +4289,7 @@
       },
 
       _loadCurrentRoute() {
+        this.syncSystemMetricsPolling({ immediate: true });
         if (this.route === C.ROUTES.DASHBOARD) {
           this.loadDashboard();
         } else if (this.route === C.ROUTES.LIBRARY) {
@@ -4644,6 +4688,7 @@
         }
         this._clearScanLiveTimer();
         this._clearLibraryChangedTimer();
+        this.stopSystemMetricsPolling();
         this._resetLiveLogBuffer();
         if (this._eventStream) {
           this._eventStream.close();
@@ -4652,6 +4697,7 @@
       },
 
       handleAppHidden() {
+        this.stopSystemMetricsPolling();
         if (this._hiddenCloseTimer !== null) return;
         // Release HTTP/1.1 SSE socket when tab stays backgrounded so other tabs stay instant
         this._hiddenCloseTimer = setTimeout(() => {
@@ -4692,6 +4738,7 @@
         }
         this.loadDashboard();
         this.loadJobs();
+        this.syncSystemMetricsPolling({ immediate: true });
         if (this.route === C.ROUTES.LIBRARY) {
           this.loadLibrary({ preserveSelection: true });
         }
@@ -6157,6 +6204,9 @@
 
       // Standalone Settings -> Templates manager controller methods (delegated from templates_controller.js)
       ...TemplatesCtrl.createMethods(),
+
+      // System & Engine Telemetry controller methods (delegated from system_metrics_controller.js)
+      ...SystemMetricsCtrl.createMethods(),
 
       // Editor actions (+ Add Audio dropdown -> Progressive-Disclosure modal -> Inline track)
       _resolveDefaultBitrateForDraft(targetCodec, resolvedChannels) {

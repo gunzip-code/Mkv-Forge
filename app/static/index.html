@@ -43,7 +43,7 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.12" />
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.13" />
   <script defer src="/static/js/constants.js?v=0.1.0-p19.29"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
@@ -4593,11 +4593,13 @@
                             </div>
                             <button type="button" role="switch"
                               :aria-checked="userSettings.upload_auto_open_drawer !== false ? 'true' : 'false'"
-                              aria-label="Toggle auto-open upload drawer"
-                              @click="updateUserSettings({ upload_auto_open_drawer: !(userSettings.upload_auto_open_drawer !== false) })"
-                              class="ui-switch shrink-0"
-                              :class="userSettings.upload_auto_open_drawer !== false ? 'ui-switch-on' : 'ui-switch-off'">
-                              <span class="ui-switch-thumb"></span>
+                              :disabled="settingsSaving"
+                              @click="updateUserSettings({ upload_auto_open_drawer: userSettings.upload_auto_open_drawer === false })"
+                              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50"
+                              :class="userSettings.upload_auto_open_drawer !== false ? 'bg-accent' : 'bg-[var(--color-border-strong)]'">
+                              <span class="sr-only">Toggle auto-open upload drawer</span>
+                              <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition"
+                                :class="userSettings.upload_auto_open_drawer !== false ? 'translate-x-6' : 'translate-x-1'"></span>
                             </button>
                           </div>
 
@@ -4610,11 +4612,13 @@
                             </div>
                             <button type="button" role="switch"
                               :aria-checked="userSettings.upload_keep_screen_awake !== false ? 'true' : 'false'"
-                              aria-label="Toggle keep screen awake during uploads"
-                              @click="updateUserSettings({ upload_keep_screen_awake: !(userSettings.upload_keep_screen_awake !== false) })"
-                              class="ui-switch shrink-0"
-                              :class="userSettings.upload_keep_screen_awake !== false ? 'ui-switch-on' : 'ui-switch-off'">
-                              <span class="ui-switch-thumb"></span>
+                              :disabled="settingsSaving"
+                              @click="updateUserSettings({ upload_keep_screen_awake: userSettings.upload_keep_screen_awake === false })"
+                              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50"
+                              :class="userSettings.upload_keep_screen_awake !== false ? 'bg-accent' : 'bg-[var(--color-border-strong)]'">
+                              <span class="sr-only">Toggle keep screen awake during uploads</span>
+                              <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition"
+                                :class="userSettings.upload_keep_screen_awake !== false ? 'translate-x-6' : 'translate-x-1'"></span>
                             </button>
                           </div>
                         </div>
@@ -8065,7 +8069,6 @@
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="ui-num font-mono text-xs text-ink-muted"
                       x-text="`${Fmt.formatBytes(sess.bytes_received)} of ${Fmt.formatBytes(sess.total_size)}`"></span>
-                    <span class="text-xs text-ink-muted">Read-only · active elsewhere</span>
                   </div>
                 </div>
               </template>

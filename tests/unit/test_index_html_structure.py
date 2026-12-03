@@ -189,7 +189,7 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.12" in html
+        assert "/static/css/app.css?v=0.1.0-p19.13" in html
         assert "/static/js/constants.js?v=0.1.0-p19.29" in html
         assert "/static/js/api.js?v=0.1.0-p19.23" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
@@ -911,7 +911,8 @@ class TestIndexHtmlStructure:
         assert "Uploading on Another Device" in html
         assert "remoteActiveUploads()" in html
         assert "interruptedUploads()" in html
-        assert "Read-only · active elsewhere" in html
+        assert "Read-only · active elsewhere" not in html
+        assert "ui-switch" not in html
         assert "discardPendingMediaUpload(sess.session_id)" in html
         assert "uploadAutomationRuleForFolder(" in html
 

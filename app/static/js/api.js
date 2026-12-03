@@ -796,16 +796,31 @@
             });
           }
 
-          fetch(url, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "Content-Type": "application/octet-stream",
-              Accept: "application/json",
-            },
-            body,
-            signal: controller ? controller.signal : undefined,
-          })
+          const sendFetch = async () => {
+            // Safari/WebKit requires an in-memory ArrayBuffer (not a disk-backed File.slice Blob)
+            // for reliable fetch() chunk uploads; scoping it here ensures immediate GC after send.
+            const fetchBody =
+              body && typeof body.arrayBuffer === "function"
+                ? await body.arrayBuffer()
+                : body;
+            if (abortedByCaller) {
+              const err = new Error("Upload paused or cancelled.");
+              err.aborted = true;
+              throw err;
+            }
+            return fetch(url, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: {
+                "Content-Type": "application/octet-stream",
+                Accept: "application/json",
+              },
+              body: fetchBody,
+              signal: controller ? controller.signal : undefined,
+            });
+          };
+
+          sendFetch()
             .then(async (res) => {
               if (timerId !== null) clearTimeout(timerId);
               let payload = null;

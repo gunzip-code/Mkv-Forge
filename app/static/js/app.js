@@ -94,6 +94,16 @@
     saveConflictPolicyPreference: () => {},
     createMethods: () => ({
       hasActiveMediaUploads: () => false,
+      remoteActiveUploads: () => [],
+      interruptedUploads: () => [],
+      hasRemoteActiveUploads: () => false,
+      hasInterruptedUploads: () => false,
+      remoteActiveUploadSummary: () => ({
+        count: 0,
+        totalBytes: 0,
+        uploadedBytes: 0,
+        percent: 0,
+      }),
       showUploadActivityWidget: () => false,
       isPlainHttpUploadWarningVisible: () => false,
       uploadSummary: () => ({
@@ -4787,6 +4797,9 @@
           this._hiddenCloseTimer = null;
           if (document.visibilityState === "hidden") {
             this._disconnectStreams();
+            if (typeof this._stopRemoteUploadPolling === "function") {
+              this._stopRemoteUploadPolling();
+            }
           }
         }, C.TIMINGS_MS.SSE_HIDDEN_CLOSE_DELAY);
       },

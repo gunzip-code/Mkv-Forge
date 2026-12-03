@@ -74,7 +74,7 @@ Mounted under `/api/uploads/media` (registered before `/api/uploads/*`, protecte
 - `GET /api/uploads/media/pending` → `200 OK` (`MediaUploadPendingListResponse`)
 - `POST /api/uploads/media/init` → `201 Created` (`MediaUploadInitResponse`)
 - `GET /api/uploads/media/{session_id}` → `200 OK` (`MediaUploadStatusResponse`)
-- `POST` / `PUT /api/uploads/media/{session_id}/chunk?offset=<N>` → `200 OK` (`MediaUploadStatusResponse`; streams zero-copy `Blob` slices via `POST`, routing all WebKit browsers — macOS Safari + all iOS/iPadOS browsers including Chrome/Firefox/Edge on iOS — through `fetch()` + `AbortController` with chunk-scaled timeouts `5–15 min`, while Desktop/Android Chromium & Firefox use `XMLHttpRequest` with a 60 s inactivity stall watchdog that resets on every byte transmitted)
+- `POST` / `PUT /api/uploads/media/{session_id}/chunk?offset=<N>` → `200 OK` (`MediaUploadStatusResponse`; streams `POST` chunks, routing all WebKit browsers — macOS Safari + all iOS/iPadOS browsers including Chrome/Firefox/Edge on iOS — through `fetch()` + `AbortController` with chunk-scoped `ArrayBuffer` materialization and chunk-scaled timeouts `5–15 min`, while Desktop/Android Chromium & Firefox stream zero-copy `Blob` slices over `XMLHttpRequest` with a 60 s inactivity stall watchdog)
 - `POST /api/uploads/media/{session_id}/complete` → `201 Created` (`MediaUploadCompleteResponse`)
 - `DELETE /api/uploads/media/{session_id}` → `200 OK` (`{ deleted: true, session_id }`)
 

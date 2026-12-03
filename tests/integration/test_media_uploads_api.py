@@ -112,10 +112,12 @@ class TestMediaUploadsApiEndToEnd:
         assert c1.status_code == AppConstants.HTTP_OK, c1.text
         assert c1.json()["bytes_received"] == len(chunk1)
 
-        # GET /pending reports this active/interrupted session
+        # GET /pending reports this active session with is_active=True
         pending = await api_client.get("/api/uploads/media/pending")
         assert pending.status_code == AppConstants.HTTP_OK
-        assert any(s["session_id"] == sid for s in pending.json()["sessions"])
+        matched_pending = [s for s in pending.json()["sessions"] if s["session_id"] == sid]
+        assert len(matched_pending) == 1
+        assert matched_pending[0]["is_active"] is True
 
         # Simulate browser/app reload: re-init with same fingerprint resumes at len(chunk1)!
         reinit = await api_client.post(

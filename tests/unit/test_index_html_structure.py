@@ -189,9 +189,9 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.11" in html
-        assert "/static/js/constants.js?v=0.1.0-p19.28" in html
-        assert "/static/js/api.js?v=0.1.0-p19.22" in html
+        assert "/static/css/app.css?v=0.1.0-p19.12" in html
+        assert "/static/js/constants.js?v=0.1.0-p19.29" in html
+        assert "/static/js/api.js?v=0.1.0-p19.23" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html
         assert "/static/js/chapters_controller.js?v=0.1.0-p19.10" in html
         assert "/static/js/split_join_engine.js?v=0.1.0-p19.2" in html
@@ -201,11 +201,11 @@ class TestIndexHtmlStructure:
         assert "/static/js/inbox_controller.js?v=0.1.0-p19.4" in html
         assert "/static/js/templates_controller.js?v=0.1.0-p19.3" in html
         assert "/static/js/system_metrics_controller.js?v=0.1.0-p19.2" in html
-        assert "/static/js/upload_controller.js?v=0.1.0-p19.5" in html
+        assert "/static/js/upload_controller.js?v=0.1.0-p19.6" in html
         assert "/static/js/formatters.js?v=0.1.0-p19.9" in html
         assert "/static/js/playback_profile.js?v=0.1.0-p18.23" in html
         assert "/static/js/editor.js?v=0.1.0-p19.16" in html
-        assert "/static/js/app.js?v=0.1.0-p19.31" in html
+        assert "/static/js/app.js?v=0.1.0-p19.32" in html
         assert "/static/js/batch.js?v=0.1.0-p19.15" in html
         assert html.index(
             "/static/js/upload_controller.js") < html.index("/static/js/app.js")
@@ -908,8 +908,20 @@ class TestIndexHtmlStructure:
         assert 'aria-label="Upload Manager Drawer"' in drawer_snippet
         assert 'id="upload-conflict-policy"' in html
         assert "Interrupted Uploads" in html
+        assert "Uploading on Another Device" in html
+        assert "remoteActiveUploads()" in html
+        assert "interruptedUploads()" in html
+        assert "Read-only · active elsewhere" in html
         assert "discardPendingMediaUpload(sess.session_id)" in html
         assert "uploadAutomationRuleForFolder(" in html
+
+        # Guardrail: Read-only remote active upload section must NEVER expose Resume or Discard controls
+        rem_start = html.index("<!-- Active Uploads on Another Tab / Device")
+        rem_end = html.index("<!-- Interrupted Uploads Recovery Section", rem_start)
+        rem_block = html[rem_start:rem_end]
+        assert "openUploadFilePicker" not in rem_block
+        assert "discardPendingMediaUpload" not in rem_block
+        assert ">Resume<" not in rem_block
 
         # Uploads & Transfers Settings section under General & Display
         assert "C.SETTINGS_SECTIONS.UPLOADS_TRANSFERS" in html

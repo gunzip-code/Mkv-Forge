@@ -43,12 +43,12 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.11" />
-  <script defer src="/static/js/constants.js?v=0.1.0-p19.28"></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.12" />
+  <script defer src="/static/js/constants.js?v=0.1.0-p19.29"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/formatters.js?v=0.1.0-p19.9"></script>
-  <script defer src="/static/js/api.js?v=0.1.0-p19.22"></script>
+  <script defer src="/static/js/api.js?v=0.1.0-p19.23"></script>
   <script defer src="/static/js/folder_tree.js?v=0.1.0-p12.2"></script>
   <script defer src="/static/js/chapters.js?v=0.1.0-p19.2"></script>
   <script defer src="/static/js/editor.js?v=0.1.0-p19.16"></script>
@@ -67,8 +67,8 @@
   <script defer src="/static/js/inbox_controller.js?v=0.1.0-p19.4"></script>
   <script defer src="/static/js/templates_controller.js?v=0.1.0-p19.3"></script>
   <script defer src="/static/js/system_metrics_controller.js?v=0.1.0-p19.2"></script>
-  <script defer src="/static/js/upload_controller.js?v=0.1.0-p19.5"></script>
-  <script defer src="/static/js/app.js?v=0.1.0-p19.31"></script>
+  <script defer src="/static/js/upload_controller.js?v=0.1.0-p19.6"></script>
+  <script defer src="/static/js/app.js?v=0.1.0-p19.32"></script>
   <script defer src="/static/js/alpine.min.js?v=0.1.0-p12.2"></script>
 </head>
 
@@ -167,14 +167,14 @@
           class="w-full rounded-ui-md border border-default bg-inset p-3 text-left transition hover:border-strong">
           <div class="flex items-center justify-between gap-2">
             <span class="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold"
-              :class="hasActiveMediaUploads() ? 'text-accent' : (uploadState.pendingSessions.length > 0 ? 'text-[var(--color-status-warn)]' : 'text-[var(--color-status-ok)]')">
+              :class="(hasActiveMediaUploads() || hasRemoteActiveUploads()) ? 'text-accent' : (hasInterruptedUploads() ? 'text-[var(--color-status-warn)]' : 'text-[var(--color-status-ok)]')">
               <span class="h-2 w-2 shrink-0 rounded-full"
-                :class="hasActiveMediaUploads() ? 'bg-accent animate-pulse' : (uploadState.pendingSessions.length > 0 ? 'bg-[var(--color-status-warn)]' : 'bg-[var(--color-status-ok)]')"></span>
+                :class="(hasActiveMediaUploads() || hasRemoteActiveUploads()) ? 'bg-accent animate-pulse' : (hasInterruptedUploads() ? 'bg-[var(--color-status-warn)]' : 'bg-[var(--color-status-ok)]')"></span>
               <span class="truncate"
-                x-text="hasActiveMediaUploads() ? 'Uploading' : (uploadState.pendingSessions.length > 0 ? 'Interrupted Uploads' : 'Uploads')"></span>
+                x-text="hasActiveMediaUploads() ? 'Uploading' : (hasRemoteActiveUploads() ? 'Uploading Elsewhere' : (hasInterruptedUploads() ? 'Interrupted Uploads' : 'Uploads'))"></span>
             </span>
             <span class="ui-num shrink-0 font-mono text-xs font-semibold text-ink-primary"
-              x-text="uploadSummary().totalCount > 0 ? `${uploadSummary().percent}%` : `${uploadState.pendingSessions.length}`"></span>
+              x-text="uploadSummary().totalCount > 0 ? `${uploadSummary().percent}%` : (hasRemoteActiveUploads() ? `${remoteActiveUploadSummary().percent}%` : `${interruptedUploads().length}`)"></span>
           </div>
           <p class="mt-1.5 truncate font-mono text-xs text-ink-secondary"
             x-text="(() => {
@@ -187,13 +187,18 @@
                 if (eta) parts.push(`${eta} left`);
                 return parts.join(' · ');
               }
-              const pCount = uploadState.pendingSessions.length;
+              const r = remoteActiveUploadSummary();
+              if (r.count > 0) {
+                return `${r.count} ${r.count === 1 ? 'file' : 'files'} · ${Fmt.formatBytes(r.uploadedBytes)} / ${Fmt.formatBytes(r.totalBytes)}`;
+              }
+              const pCount = interruptedUploads().length;
               return `${pCount} interrupted ${pCount === 1 ? 'upload' : 'uploads'} ready to resume`;
             })()"></p>
-          <div x-show="uploadSummary().totalCount > 0" class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface">
+          <div x-show="uploadSummary().totalCount > 0 || hasRemoteActiveUploads()"
+            class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface">
             <div class="h-full rounded-full transition-all duration-200"
-              :class="uploadSummary().failedCount > 0 && !hasActiveMediaUploads() ? 'bg-[var(--color-status-warn)]' : 'bg-accent'"
-              :style="`width: ${uploadSummary().percent}%`"></div>
+              :class="uploadSummary().totalCount > 0 && uploadSummary().failedCount > 0 && !hasActiveMediaUploads() ? 'bg-[var(--color-status-warn)]' : 'bg-accent'"
+              :style="`width: ${uploadSummary().totalCount > 0 ? uploadSummary().percent : remoteActiveUploadSummary().percent}%`"></div>
           </div>
           <p class="mt-1.5 text-xs text-ink-muted">Open Upload Drawer →</p>
         </button>
@@ -511,7 +516,7 @@
         <div class="flex items-center justify-between gap-2.5 px-4 py-2">
           <div class="flex min-w-0 flex-1 items-center gap-2">
             <span class="h-2 w-2 shrink-0 rounded-full"
-              :class="hasActiveMediaUploads() ? 'bg-accent animate-pulse' : (uploadState.pendingSessions.length > 0 ? 'bg-[var(--color-status-warn)]' : 'bg-[var(--color-status-ok)]')"></span>
+              :class="(hasActiveMediaUploads() || hasRemoteActiveUploads()) ? 'bg-accent animate-pulse' : (hasInterruptedUploads() ? 'bg-[var(--color-status-warn)]' : 'bg-[var(--color-status-ok)]')"></span>
             <span class="truncate font-mono text-xs font-medium text-ink-primary"
               x-text="(() => {
                 const s = uploadSummary();
@@ -522,14 +527,20 @@
                     : `Uploads ${s.doneCount}/${s.totalCount}`;
                   return spd ? `${base} · ${spd}` : base;
                 }
-                const pCount = uploadState.pendingSessions.length;
+                const r = remoteActiveUploadSummary();
+                if (r.count > 0) {
+                  return `Uploading elsewhere (${r.count}) · ${r.percent}%`;
+                }
+                const pCount = interruptedUploads().length;
                 return `${pCount} interrupted ${pCount === 1 ? 'upload' : 'uploads'}`;
               })()"></span>
           </div>
           <span class="shrink-0 text-xs font-medium text-accent">View →</span>
         </div>
-        <div x-show="uploadSummary().totalCount > 0" class="h-1 w-full overflow-hidden bg-inset">
-          <div class="h-full bg-accent transition-all duration-200" :style="`width: ${uploadSummary().percent}%`"></div>
+        <div x-show="uploadSummary().totalCount > 0 || hasRemoteActiveUploads()"
+          class="h-1 w-full overflow-hidden bg-inset">
+          <div class="h-full bg-accent transition-all duration-200"
+            :style="`width: ${uploadSummary().totalCount > 0 ? uploadSummary().percent : remoteActiveUploadSummary().percent}%`"></div>
         </div>
       </button>
     </header>
@@ -8024,15 +8035,52 @@
             </div>
           </div>
 
-          <!-- Interrupted Uploads Recovery Section (survives mobile OS kill, tab close, Docker restart) -->
-          <div x-cloak x-show="uploadState.pendingSessions && uploadState.pendingSessions.length > 0" class="space-y-2">
+          <!-- Active Uploads on Another Tab / Device (strictly read-only: no Resume/Discard controls) -->
+          <div x-cloak x-show="remoteActiveUploads().length > 0" class="space-y-2">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <h3 class="ui-section-title inline-flex items-center gap-2 text-accent">
+                <span class="h-2 w-2 shrink-0 rounded-full bg-accent animate-pulse" aria-hidden="true"></span>
+                <span>Uploading on Another Device</span>
+              </h3>
+              <span class="ui-tag ui-num font-mono text-xs"
+                x-text="remoteActiveUploads().length"></span>
+            </div>
+            <div class="ui-list-group">
+              <template x-for="sess in remoteActiveUploads()" :key="`remote-${sess.session_id}`">
+                <div class="ui-row px-3.5 py-3 space-y-2">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <p class="min-w-0 truncate font-mono text-xs font-medium text-ink-primary"
+                        :title="sess.filename" x-text="sess.filename"></p>
+                      <p class="mt-0.5 truncate font-mono text-xs text-ink-muted"
+                        :title="sess.folder_path" x-text="sess.folder_path"></p>
+                    </div>
+                    <span class="ui-status ui-status-info ui-num shrink-0 font-mono"
+                      x-text="sess.total_size > 0 ? `${Math.min(99, Math.round((sess.bytes_received / sess.total_size) * 100))}%` : '0%'"></span>
+                  </div>
+                  <div class="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                    <div class="h-full rounded-full bg-accent transition-all duration-300"
+                      :style="`width: ${sess.total_size > 0 ? Math.min(99, Math.round((sess.bytes_received / sess.total_size) * 100)) : 0}%`"></div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="ui-num font-mono text-xs text-ink-muted"
+                      x-text="`${Fmt.formatBytes(sess.bytes_received)} of ${Fmt.formatBytes(sess.total_size)}`"></span>
+                    <span class="text-xs text-ink-muted">Read-only · active elsewhere</span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Interrupted Uploads Recovery Section (genuinely idle >30s: survives mobile OS kill, tab close, Docker restart) -->
+          <div x-cloak x-show="interruptedUploads().length > 0" class="space-y-2">
             <div class="flex items-center justify-between gap-2 px-0.5">
               <h3 class="ui-section-title text-[var(--color-status-warn)]">Interrupted Uploads</h3>
               <span class="ui-tag ui-num font-mono text-xs"
-                x-text="uploadState.pendingSessions.length"></span>
+                x-text="interruptedUploads().length"></span>
             </div>
             <div class="ui-list-group">
-              <template x-for="sess in uploadState.pendingSessions" :key="`pend-${sess.session_id}`">
+              <template x-for="sess in interruptedUploads()" :key="`pend-${sess.session_id}`">
                 <div class="ui-row px-3.5 py-3 space-y-2">
                   <div class="flex items-start justify-between gap-2">
                     <div class="min-w-0 flex-1">

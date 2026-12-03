@@ -211,6 +211,32 @@ def _reconcile_temp_file_size_sync(temp_path: Path, db_bytes: int) -> int | None
     return safe_bytes
 
 
+def is_upload_session_active(
+    updated_at_iso: str,
+    *,
+    is_locked: bool,
+    now_utc: datetime | None = None,
+    active_window_sec: int = AppConstants.MEDIA_UPLOAD_ACTIVE_HEARTBEAT_SEC,
+) -> bool:
+    """Return True if a session is actively streaming right now or updated within `active_window_sec`."""
+    if is_locked:
+        return True
+    raw = str(updated_at_iso or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+    except ValueError:
+        return False
+    now = now_utc or datetime.now(timezone.utc)
+    age_sec = (now - parsed).total_seconds()
+    return age_sec <= max(0, int(active_window_sec))
+
+
 class MediaUploadService:
     """Coordinates resumable chunked single/multi-file uploads directly into `STORAGE_DIR`."""
 
@@ -435,38 +461,62 @@ class MediaUploadService:
     async def list_pending_uploads(
         self, *, user_id: int | None = None
     ) -> list[MediaUploadPendingItem]:
-        """Return active/interrupted upload sessions with reconciled disk offsets."""
+        """Return active (other-device) & interrupted upload sessions safely without mutating live writes."""
+        locked_sids = frozenset(
+            sid for sid, lock in list(self._session_locks.items()) if lock.locked()
+        )
+        now_utc = datetime.now(timezone.utc)
 
         def _list_sync() -> list[MediaUploadPendingItem]:
             rows = self._upload_repo.list_pending(created_by_user_id=user_id)
             items: list[MediaUploadPendingItem] = []
             for row in rows:
                 sid = str(row["session_id"])
+                total_size = int(row["total_size"])
+                db_bytes = int(row["bytes_received"])
+                is_locked = sid in locked_sids
+                updated_at_str = str(row["updated_at"])
+                active_flag = is_upload_session_active(
+                    updated_at_str,
+                    is_locked=is_locked,
+                    now_utc=now_utc,
+                )
                 try:
                     temp_path = safe_resolve_path(
                         str(row["temp_rel_path"]), self._settings.storage_dir
                     )
                 except PathSafetyError:
-                    self._upload_repo.delete_session(sid)
+                    if not active_flag:
+                        self._upload_repo.delete_session(sid)
                     continue
-                reconciled = _reconcile_temp_file_size_sync(
-                    temp_path, int(row["bytes_received"])
-                )
-                if reconciled is None:
-                    self._upload_repo.delete_session(sid)
-                    continue
-                if reconciled != int(row["bytes_received"]):
-                    self._upload_repo.update_bytes_received(sid, reconciled)
+
+                if active_flag:
+                    # NEVER truncate a temp file that is actively transferring or within the 30s heartbeat!
+                    try:
+                        disk_size = int(temp_path.stat().st_size) if temp_path.is_file() else db_bytes
+                    except OSError:
+                        disk_size = db_bytes
+                    reported_bytes = max(db_bytes, min(total_size, disk_size))
+                else:
+                    reconciled = _reconcile_temp_file_size_sync(temp_path, db_bytes)
+                    if reconciled is None:
+                        self._upload_repo.delete_session(sid)
+                        continue
+                    if reconciled != db_bytes:
+                        self._upload_repo.update_bytes_received(sid, reconciled)
+                    reported_bytes = reconciled
+
                 items.append(
                     MediaUploadPendingItem(
                         session_id=sid,
                         folder_path=str(row["folder_path"]),
                         filename=str(row["filename"]),
-                        total_size=int(row["total_size"]),
+                        total_size=total_size,
                         file_mtime=int(row["file_mtime"]),
-                        bytes_received=reconciled,
+                        bytes_received=reported_bytes,
                         conflict_policy=str(row["conflict_policy"]),
-                        updated_at=str(row["updated_at"]),
+                        updated_at=updated_at_str,
+                        is_active=active_flag,
                     )
                 )
             return items

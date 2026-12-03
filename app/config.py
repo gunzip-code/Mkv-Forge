@@ -1462,6 +1462,7 @@ class AppConstants:
     MEDIA_UPLOAD_STREAM_READ_BYTES: int = 1 * 1024 * 1024  # 1 MiB constant RAM read slice
     MEDIA_UPLOAD_TEMP_SUFFIX: str = ".mkvforge.upload.tmp"
     MEDIA_UPLOAD_SESSION_TTL_HOURS: int = 24
+    MEDIA_UPLOAD_ACTIVE_HEARTBEAT_SEC: int = 30
     MEDIA_UPLOAD_FREE_SPACE_BUFFER_BYTES: int = 100 * 1024 * 1024  # 100 MiB safety floor
     MEDIA_UPLOAD_CONFLICT_AUTO_RENAME: str = "auto_rename"
     MEDIA_UPLOAD_CONFLICT_SKIP: str = "skip"

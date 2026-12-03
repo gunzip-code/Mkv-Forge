@@ -2668,7 +2668,7 @@ class MediaUploadCompleteResponse(BaseModel):
 
 
 class MediaUploadPendingItem(BaseModel):
-    """One interrupted server upload session surfaced for Resume or Discard."""
+    """One active (another device) or interrupted server upload session."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -2680,6 +2680,7 @@ class MediaUploadPendingItem(BaseModel):
     bytes_received: int
     conflict_policy: str
     updated_at: str
+    is_active: bool = False
 
 
 class MediaUploadPendingListResponse(BaseModel):

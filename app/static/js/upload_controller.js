@@ -283,6 +283,42 @@
     return TRANSIENT_HTTP_STATUSES.has(Number(err.status));
   }
 
+  function partitionRemoteUploadSessions(sessions) {
+    const list = Array.isArray(sessions) ? sessions : [];
+    const activeRemote = [];
+    const interrupted = [];
+    for (const s of list) {
+      if (!s || !s.session_id) continue;
+      if (s.is_active === true) {
+        activeRemote.push(s);
+      } else {
+        interrupted.push(s);
+      }
+    }
+    return { activeRemote, interrupted };
+  }
+
+  function computeRemoteActiveSummary(activeRemoteSessions) {
+    const list = Array.isArray(activeRemoteSessions) ? activeRemoteSessions : [];
+    let totalBytes = 0;
+    let uploadedBytes = 0;
+    for (const s of list) {
+      if (!s) continue;
+      const sz = Math.max(0, Number(s.total_size || 0));
+      const up = Math.min(sz, Math.max(0, Number(s.bytes_received || 0)));
+      totalBytes += sz;
+      uploadedBytes += up;
+    }
+    const percent =
+      totalBytes > 0 ? Math.min(99, Math.round((uploadedBytes / totalBytes) * 100)) : 0;
+    return {
+      count: list.length,
+      totalBytes,
+      uploadedBytes,
+      percent,
+    };
+  }
+
   function createMethods() {
     return {
       hasActiveMediaUploads() {
@@ -295,6 +331,30 @@
               it.status === "retrying" ||
               it.status === "queued")
         );
+      },
+
+      remoteActiveUploads() {
+        return partitionRemoteUploadSessions(
+          (this.uploadState && this.uploadState.pendingSessions) || []
+        ).activeRemote;
+      },
+
+      interruptedUploads() {
+        return partitionRemoteUploadSessions(
+          (this.uploadState && this.uploadState.pendingSessions) || []
+        ).interrupted;
+      },
+
+      hasRemoteActiveUploads() {
+        return this.remoteActiveUploads().length > 0;
+      },
+
+      hasInterruptedUploads() {
+        return this.interruptedUploads().length > 0;
+      },
+
+      remoteActiveUploadSummary() {
+        return computeRemoteActiveSummary(this.remoteActiveUploads());
       },
 
       showUploadActivityWidget() {
@@ -339,6 +399,7 @@
         this._syncBodyScrollLock(this.hasActiveModalOverlay);
         this._scheduleMobileNavSync();
         this.loadPendingMediaUploads();
+        this._syncRemoteUploadPolling();
       },
 
       closeUploadDrawer() {
@@ -346,6 +407,7 @@
         this.uploadDrawerOpen = false;
         this._syncBodyScrollLock(this.hasActiveModalOverlay);
         this._scheduleMobileNavSync();
+        this._syncRemoteUploadPolling();
       },
 
       isPlainHttpUploadWarningVisible() {
@@ -580,8 +642,41 @@
         return newItems.length;
       },
 
+      _syncRemoteUploadPolling() {
+        const isHidden =
+          typeof document !== "undefined" && document.visibilityState === "hidden";
+        const shouldPoll =
+          !this.isLoginRequired &&
+          !isHidden &&
+          (this.hasRemoteActiveUploads() ||
+            (this.uploadDrawerOpen && this.hasInterruptedUploads()));
+
+        if (shouldPoll && !this._remoteUploadPollTimer) {
+          this._remoteUploadPollTimer = setInterval(() => {
+            if (
+              typeof document !== "undefined" &&
+              document.visibilityState === "hidden"
+            ) {
+              this._stopRemoteUploadPolling();
+              return;
+            }
+            this.loadPendingMediaUploads();
+          }, C.TIMINGS_MS.MEDIA_UPLOAD_REMOTE_POLL_MS);
+        } else if (!shouldPoll && this._remoteUploadPollTimer) {
+          this._stopRemoteUploadPolling();
+        }
+      },
+
+      _stopRemoteUploadPolling() {
+        if (this._remoteUploadPollTimer) {
+          clearInterval(this._remoteUploadPollTimer);
+          this._remoteUploadPollTimer = null;
+        }
+      },
+
       async loadPendingMediaUploads() {
-        if (this.isLoginRequired) return;
+        if (this.isLoginRequired || this._remoteUploadPollInFlight) return;
+        this._remoteUploadPollInFlight = true;
         try {
           const res = await Api.getPendingMediaUploads();
           const sessions = Array.isArray(res && res.sessions) ? res.sessions : [];
@@ -596,6 +691,9 @@
           );
         } catch (_err) {
           // Silent on background check
+        } finally {
+          this._remoteUploadPollInFlight = false;
+          this._syncRemoteUploadPolling();
         }
       },
 
@@ -604,6 +702,13 @@
         const found = (this.uploadState.pendingSessions || []).find(
           (s) => s.session_id === sessionId
         );
+        if (found && found.is_active === true) {
+          this.showToast(
+            "Cannot discard an upload that is actively transferring on another device.",
+            "info"
+          );
+          return;
+        }
         try {
           await Api.cancelMediaUpload(sessionId);
           this.uploadState.pendingSessions = (this.uploadState.pendingSessions || []).filter(
@@ -1101,6 +1206,8 @@
     extractInputFiles,
     resolveMaxParallelUploads,
     resolveUploadChunkSizeBytes,
+    partitionRemoteUploadSessions,
+    computeRemoteActiveSummary,
     computeUploadProgressSummary,
     formatEtaCompact,
     loadConflictPolicyPreference,

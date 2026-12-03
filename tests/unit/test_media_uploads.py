@@ -36,6 +36,7 @@ from app.services.media_upload_service import (
     MediaUploadTooLargeError,
     MediaUploadValidationError,
     compute_unique_upload_filename,
+    is_upload_session_active,
     normalize_upload_folder_path,
     validate_session_id,
     validate_upload_filename,
@@ -531,6 +532,56 @@ class TestMediaUploadServiceNegativeAndEdgeCases:
         with pytest.raises(MediaUploadNotFoundError):
             await service.get_upload_status("a" * 32, user_id=10)
 
+    async def test_active_heartbeat_detection_and_locked_session_never_truncated_by_list_pending(
+        self, tmp_path: Path
+    ) -> None:
+        settings, db, upload_repo, _media, _jobs, _st, _sc, _inb, service = _build_stack(tmp_path)
+
+        # 1. Pure helper boundary checks
+        now = datetime(2026, 12, 3, 4, 0, 0, tzinfo=timezone.utc)
+        assert is_upload_session_active((now - timedelta(seconds=10)).isoformat(), is_locked=False, now_utc=now) is True
+        assert is_upload_session_active((now - timedelta(seconds=30)).isoformat(), is_locked=False, now_utc=now) is True
+        assert is_upload_session_active((now - timedelta(seconds=31)).isoformat(), is_locked=False, now_utc=now) is False
+        assert is_upload_session_active((now - timedelta(hours=5)).isoformat(), is_locked=True, now_utc=now) is True
+        assert is_upload_session_active("not-a-timestamp", is_locked=False, now_utc=now) is False
+        assert is_upload_session_active("", is_locked=False, now_utc=now) is False
+
+        # 2. Active locked session whose disk file is mid-chunk ahead of SQLite MUST NOT be truncated!
+        live = await service.init_upload(
+            folder_path="/downloads",
+            filename="live_from_safari.mkv",
+            total_size=1000,
+            file_mtime=5000,
+        )
+        live_sess = upload_repo.get_by_id(live.session_id)
+        assert live_sess is not None
+        live_tmp = settings.storage_dir / str(live_sess["temp_rel_path"])
+
+        idle = await service.init_upload(
+            folder_path="/downloads",
+            filename="interrupted.mkv",
+            total_size=1000,
+            file_mtime=6000,
+        )
+        stale_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE media_upload_sessions SET updated_at = ? WHERE session_id = ?",
+                (stale_iso, idle.session_id),
+            )
+
+        # Hold lock to simulate mid-chunk streaming write of 400 bytes while SQLite still says 0
+        async with service._lock_for(live.session_id):
+            live_tmp.write_bytes(b"B" * 400)
+            pending = await service.list_pending_uploads()
+
+        by_id = {item.session_id: item for item in pending}
+        assert by_id[live.session_id].is_active is True
+        assert by_id[live.session_id].bytes_received == 400
+        # Crucially: on-disk live bytes were NOT truncated back to 0!
+        assert live_tmp.stat().st_size == 400
+        assert by_id[idle.session_id].is_active is False
+
 
 class TestUploadControllerJsVm:
     """Node VM tests verifying frontend upload_controller.js pure helpers & queue resilience."""
@@ -824,10 +875,18 @@ vm.runInContext(fs.readFileSync({json.dumps(str(api_js))}, "utf8"), sandbox);
 (async () => {{
   let handle = null;
   let progressLoaded = 0;
+  let arrayBufferMaterialized = false;
+  const fakeBlob = {{
+    size: 16,
+    arrayBuffer: async () => {{
+      arrayBufferMaterialized = true;
+      return new ArrayBuffer(16);
+    }},
+  }};
   const res = await sandbox.MKVForgeApi.uploadMediaChunk(
     "s1",
     0,
-    new ArrayBuffer(16),
+    fakeBlob,
     {{
       onXhr: (h) => {{ handle = h; }},
       onProgress: (loaded) => {{ progressLoaded = loaded; }},
@@ -835,6 +894,7 @@ vm.runInContext(fs.readFileSync({json.dumps(str(api_js))}, "utf8"), sandbox);
   );
   assert.strictEqual(fetchCalled, 1);
   assert.strictEqual(xhrCalled, 0);
+  assert.strictEqual(arrayBufferMaterialized, true);
   assert.strictEqual(res.bytes_received, 16);
   assert.strictEqual(progressLoaded, 16);
   assert.strictEqual(typeof handle.abort, "function");
@@ -1074,6 +1134,35 @@ assert.strictEqual(Api.computeMediaChunkFetchTimeoutMs(32 * 1024 * 1024), 900000
   await appVm._runSingleUploadItem(appVm.uploadState.items[0]);
   assert.strictEqual(appVm.uploadState.items[0].status, "error");
   assert.strictEqual(chunk409Hits, 6); // 5 resyncs + 6th triggers failure
+
+  // 7. Remote active vs interrupted partitioning + discard guard on active other-device sessions
+  const part = ctrlBox.MKVForgeUploadController.partitionRemoteUploadSessions([
+    {{ session_id: "rem-1", is_active: true, total_size: 200, bytes_received: 100 }},
+    {{ session_id: "int-1", is_active: false, total_size: 200, bytes_received: 50 }},
+    null,
+  ]);
+  assert.strictEqual(part.activeRemote.length, 1);
+  assert.strictEqual(part.activeRemote[0].session_id, "rem-1");
+  assert.strictEqual(part.interrupted.length, 1);
+  assert.strictEqual(part.interrupted[0].session_id, "int-1");
+  const remSum = ctrlBox.MKVForgeUploadController.computeRemoteActiveSummary(part.activeRemote);
+  assert.strictEqual(remSum.count, 1);
+  assert.strictEqual(remSum.percent, 50);
+
+  let cancelCalls = 0;
+  ctrlBox.MKVForgeApi.cancelMediaUpload = async () => {{ cancelCalls += 1; return {{ deleted: true }}; }};
+  appVm.uploadState.pendingSessions = [
+    {{ session_id: "rem-1", is_active: true, total_size: 200, bytes_received: 100 }},
+    {{ session_id: "int-1", is_active: false, total_size: 200, bytes_received: 50 }},
+  ];
+  // Active remote session MUST be protected from discard!
+  await appVm.discardPendingMediaUpload("rem-1");
+  assert.strictEqual(cancelCalls, 0);
+  assert.strictEqual(appVm.remoteActiveUploads().length, 1);
+  // Interrupted session CAN be discarded normally
+  await appVm.discardPendingMediaUpload("int-1");
+  assert.strictEqual(cancelCalls, 1);
+  assert.strictEqual(appVm.interruptedUploads().length, 0);
 
   console.log("HARDENING_ALL_OK");
 }})().catch((err) => {{

@@ -1386,6 +1386,7 @@ window.MKVForgeConstants = Object.freeze({
     OVERRIDE_STRIP_ATTACHMENTS: "strip_attachments",
     OVERRIDE_STRIP_CHAPTERS: "strip_chapters",
     OVERRIDE_SMART_FILL_NAMES: "smart_fill_track_names",
+    OVERRIDE_CLEAR_TRACK_NAMES: "clear_track_names",
     OVERRIDE_REBUILD_CONTAINER: "rebuild_container",
     OVERRIDE_OUTPUT_FILENAME: "output_filename",
     TAB_AUDIO: "audio",

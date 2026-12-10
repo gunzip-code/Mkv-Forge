@@ -36,6 +36,7 @@
     OVERRIDE_STRIP_ATTACHMENTS: "strip_attachments",
     OVERRIDE_STRIP_CHAPTERS: "strip_chapters",
     OVERRIDE_SMART_FILL_NAMES: "smart_fill_track_names",
+    OVERRIDE_CLEAR_TRACK_NAMES: "clear_track_names",
     OVERRIDE_REBUILD_CONTAINER: "rebuild_container",
     OVERRIDE_OUTPUT_FILENAME: "output_filename",
     TAB_AUDIO: "audio",
@@ -128,6 +129,7 @@
         strip_track_tags: removeMetadata,
         strip_attachments: removeMetadata,
         strip_chapters: false,
+        clear_track_names: removeMetadata,
         smart_fill_track_names: false,
         rebuild_container: false,
       },
@@ -198,6 +200,10 @@
             ? Boolean(c.strip_attachments)
             : base.container.strip_attachments,
         strip_chapters: Boolean(c.strip_chapters),
+        clear_track_names:
+          c.clear_track_names !== undefined
+            ? Boolean(c.clear_track_names)
+            : base.container.clear_track_names,
         smart_fill_track_names:
           c.smart_fill_track_names !== undefined
             ? Boolean(c.smart_fill_track_names)
@@ -584,6 +590,7 @@
     let count = 0;
     if (rule.container && rule.container.title_action === BATCH.TITLE_ACTION_CLEAR) count += 1;
     if (rule.container && (rule.container.strip_global_tags || rule.container.strip_track_tags)) count += 1;
+    if (rule.container && rule.container.clear_track_names && !rule.container.smart_fill_track_names) count += 1;
     if (rule.container && rule.container.smart_fill_track_names) count += 1;
     if (rule.container && rule.container.strip_attachments) count += 1;
     if (rule.track_filter && rule.track_filter.retag_und_audio_to_preferred) count += 1;

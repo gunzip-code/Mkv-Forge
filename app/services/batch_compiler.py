@@ -956,6 +956,20 @@ def compile_batch_rule_for_file(
         else default_smart_fill
     )
 
+    has_named_tracks = any(bool((t.track_name or "").strip()) for t in all_tracks)
+    default_clear_track_names = bool(
+        rule.container.clear_track_names and not default_smart_fill and has_named_tracks
+    )
+    effective_clear_track_names = (
+        (
+            bool(override.clear_track_names)
+            if override is not None and override.clear_track_names is not None
+            else bool(rule.container.clear_track_names)
+        )
+        and not effective_smart_fill
+        and has_named_tracks
+    )
+
     # Ensure surviving source audio retains a default track when the user drops the
     # original default audio track and no converted track claims default ownership.
     promoted_default_audio_id: int | None = None
@@ -1006,6 +1020,8 @@ def compile_batch_rule_for_file(
                 effective_language=new_lang,
                 track_format=smart_fill_track_format,
             )
+        elif effective_clear_track_names and enabled:
+            new_name = ""
         else:
             new_name = orig_name if orig_name else None
 
@@ -1051,28 +1067,31 @@ def compile_batch_rule_for_file(
     has_chapters = probe.chapters_count > 0
     is_mp4 = filename.lower().endswith(AppConstants.EXT_MP4)
 
-    default_clear_title = (
-        rule.container.title_action == AppConstants.BATCH_TITLE_ACTION_CLEAR and has_title
-    )
-    clear_title_needed = (
+    enforced_clear_title = (
         bool(override.clear_title)
         if override is not None and override.clear_title is not None
         else (rule.container.title_action == AppConstants.BATCH_TITLE_ACTION_CLEAR)
-    ) and has_title
+    )
+    default_clear_title = (
+        rule.container.title_action == AppConstants.BATCH_TITLE_ACTION_CLEAR and has_title
+    )
+    clear_title_needed = enforced_clear_title and has_title
 
-    default_strip_global = bool(rule.container.strip_global_tags and has_global_tags)
-    strip_global_needed = (
+    enforced_strip_global = (
         bool(override.strip_global_tags)
         if override is not None and override.strip_global_tags is not None
         else bool(rule.container.strip_global_tags)
-    ) and has_global_tags
+    )
+    default_strip_global = bool(rule.container.strip_global_tags and has_global_tags)
+    strip_global_needed = enforced_strip_global and has_global_tags
 
-    default_strip_track = bool(rule.container.strip_track_tags and has_track_tags)
-    strip_track_needed = (
+    enforced_strip_track = (
         bool(override.strip_track_tags)
         if override is not None and override.strip_track_tags is not None
         else bool(rule.container.strip_track_tags)
-    ) and has_track_tags
+    )
+    default_strip_track = bool(rule.container.strip_track_tags and has_track_tags)
+    strip_track_needed = enforced_strip_track and has_track_tags
 
     default_strip_att = bool(rule.container.strip_attachments and has_attachments)
     strip_att_needed = (
@@ -1423,6 +1442,23 @@ def compile_batch_rule_for_file(
                 override_key=AppConstants.BATCH_OVERRIDE_STRIP_CHAPTERS,
             )
         )
+    if has_named_tracks and not effective_smart_fill:
+        chips.append(
+            BatchFileChip(
+                chip_id="tag:clear_track_names",
+                category=AppConstants.BATCH_CHIP_CAT_TAG,  # type: ignore[arg-type]
+                label="Clear Track Names",
+                detail="Remove existing track name labels from all kept tracks",
+                selected=effective_clear_track_names,
+                default_selected=default_clear_track_names,
+                overridden=(
+                    override is not None
+                    and override.clear_track_names is not None
+                    and effective_clear_track_names != default_clear_track_names
+                ),
+                override_key=AppConstants.BATCH_OVERRIDE_CLEAR_TRACK_NAMES,
+            )
+        )
     chips.append(
         BatchFileChip(
             chip_id="tag:smart_fill",
@@ -1494,9 +1530,9 @@ def compile_batch_rule_for_file(
 
     job_config = JobConfig(
         container=ContainerMetadataConfig(
-            title="" if clear_title_needed else None,
-            strip_global_tags=strip_global_needed,
-            strip_track_tags=strip_track_needed,
+            title="" if enforced_clear_title else None,
+            strip_global_tags=enforced_strip_global,
+            strip_track_tags=enforced_strip_track,
             strip_attachments=strip_att_needed,
             keep_attachment_ids=None,
             strip_chapters=strip_chap_needed,
@@ -1530,6 +1566,15 @@ def compile_batch_rule_for_file(
             JobChangeItem(
                 kind="changed",
                 label="Smart Fill Track Names",
+            )
+        )
+    elif effective_clear_track_names and any(
+        tc.enabled and tc.track_name == "" for tc in track_configs
+    ):
+        change_chips.append(
+            JobChangeItem(
+                kind="removed",
+                label="Cleared Track Names",
             )
         )
     dropped_subs = sum(

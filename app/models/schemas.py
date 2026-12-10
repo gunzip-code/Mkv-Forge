@@ -1829,6 +1829,7 @@ class BatchContainerRule(BaseModel):
     strip_track_tags: bool = True
     strip_attachments: bool = False
     strip_chapters: bool = False
+    clear_track_names: bool = False
     smart_fill_track_names: bool = False
     rebuild_container: bool = False
 
@@ -1928,6 +1929,7 @@ class BatchFileOverride(BaseModel):
     strip_track_tags: bool | None = None
     strip_attachments: bool | None = None
     strip_chapters: bool | None = None
+    clear_track_names: bool | None = None
     smart_fill_track_names: bool | None = None
     rebuild_container: bool | None = None
     output_filename: str | None = Field(

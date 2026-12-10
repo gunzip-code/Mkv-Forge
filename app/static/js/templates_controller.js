@@ -139,6 +139,9 @@
     if (container.strip_chapters) {
       chips.push({ label: "Strip chapters", title: "Strip chapter markers", tone: "default" });
     }
+    if (container.clear_track_names && !container.smart_fill_track_names) {
+      chips.push({ label: "Clear track names", title: "Clear existing track name labels", tone: "default" });
+    }
     if (container.smart_fill_track_names) {
       chips.push({ label: "Smart Fill names", title: "Auto-format track names", tone: "default" });
     }

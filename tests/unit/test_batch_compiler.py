@@ -1159,6 +1159,171 @@ class TestBatchRenameSaveAsAndCollisions:
         assert by_id[2].job_config.delete_original is False
 
 
+class TestBatchMetadataAndTrackNameCleanup:
+    """Regression tests for clearing track names and enforcing container metadata cleanup."""
+
+    def test_clear_track_names_strips_existing_labels_and_handles_overrides(self) -> None:
+        raw_named = _make_raw_probe(
+            title="",
+            tracks=[
+                {
+                    "id": 0,
+                    "type": "video",
+                    "codec": "HEVC",
+                    "properties": {"language": "und", "default_track": True, "track_name": "Release.Video"},
+                },
+                {
+                    "id": 1,
+                    "type": "audio",
+                    "codec": "E-AC-3",
+                    "properties": {
+                        "language": "eng",
+                        "default_track": True,
+                        "audio_channels": 6,
+                        "track_name": "English Surround 5.1",
+                    },
+                },
+            ],
+        )
+        named_row = _make_media_row(
+            file_id=101,
+            container_title="",
+            has_aac_51=False,
+            has_ac3_eac3=True,
+            raw_json=raw_named,
+        )
+
+        # 1. Rule with clear_track_names=True clears every kept track name and enqueues even if audio is compliant
+        clear_rule = BatchRuleSpec(
+            container=BatchContainerRule(
+                title_action="clear",
+                strip_global_tags=True,
+                strip_track_tags=True,
+                clear_track_names=True,
+                smart_fill_track_names=False,
+            ),
+            audio=BatchAudioRule(enabled=False),
+        )
+        plan = compile_batch_rule_for_file(named_row, clear_rule)
+        assert plan.action == AppConstants.BATCH_PLAN_ACTION_ENQUEUE
+        assert plan.job_config is not None
+        assert all(t.track_name == "" for t in plan.job_config.tracks)
+        assert any(c.chip_id == "tag:clear_track_names" and c.selected for c in plan.chips)
+        assert any(ch.label == "Cleared Track Names" for ch in plan.changes)
+        # Enforced container cleanup flags are also propagated to JobConfig
+        assert plan.job_config.container.title == ""
+        assert plan.job_config.container.strip_global_tags is True
+        assert plan.job_config.container.strip_track_tags is True
+
+        # 2. Per-file override clear_track_names=False preserves names and skips compliant file
+        skip_plan = compile_batch_rule_for_file(
+            named_row,
+            clear_rule,
+            file_override=BatchFileOverride(clear_track_names=False),
+        )
+        assert skip_plan.action == AppConstants.BATCH_PLAN_ACTION_SKIP_COMPLIANT
+        chip = [c for c in skip_plan.chips if c.chip_id == "tag:clear_track_names"][0]
+        assert chip.selected is False
+        assert chip.overridden is True
+
+        # 3. Rule with clear_track_names=False + per-file override True opts in cleanly
+        keep_rule = BatchRuleSpec(
+            container=BatchContainerRule(
+                title_action="keep",
+                strip_global_tags=False,
+                strip_track_tags=False,
+                clear_track_names=False,
+            ),
+            audio=BatchAudioRule(enabled=False),
+        )
+        opt_in_plan = compile_batch_rule_for_file(
+            named_row,
+            keep_rule,
+            file_override=BatchFileOverride(clear_track_names=True),
+        )
+        assert opt_in_plan.action == AppConstants.BATCH_PLAN_ACTION_ENQUEUE
+        assert opt_in_plan.job_config is not None
+        assert all(t.track_name == "" for t in opt_in_plan.job_config.tracks)
+
+        # 4. smart_fill_track_names=True takes precedence over clear_track_names=True
+        smart_rule = BatchRuleSpec(
+            container=BatchContainerRule(
+                title_action="keep",
+                strip_global_tags=False,
+                strip_track_tags=False,
+                clear_track_names=True,
+                smart_fill_track_names=True,
+            ),
+            audio=BatchAudioRule(enabled=False),
+        )
+        smart_plan = compile_batch_rule_for_file(named_row, smart_rule)
+        assert smart_plan.action == AppConstants.BATCH_PLAN_ACTION_ENQUEUE
+        assert smart_plan.job_config is not None
+        assert all(t.track_name and t.track_name != "" for t in smart_plan.job_config.tracks)
+        assert all(c.chip_id != "tag:clear_track_names" for c in smart_plan.chips)
+
+    def test_clear_track_names_skips_when_tracks_already_unnamed(self) -> None:
+        raw_clean = _make_raw_probe(
+            title="",
+            tracks=[
+                {"id": 0, "type": "video", "codec": "HEVC", "properties": {"language": "und", "default_track": True}},
+                {"id": 1, "type": "audio", "codec": "E-AC-3", "properties": {"language": "eng", "default_track": True, "audio_channels": 6}},
+            ],
+        )
+        clean_row = _make_media_row(
+            file_id=102,
+            container_title="",
+            has_aac_51=False,
+            has_ac3_eac3=True,
+            raw_json=raw_clean,
+        )
+        rule = BatchRuleSpec(
+            container=BatchContainerRule(
+                title_action="clear",
+                strip_global_tags=True,
+                strip_track_tags=True,
+                clear_track_names=True,
+            ),
+            audio=BatchAudioRule(enabled=False),
+        )
+        plan = compile_batch_rule_for_file(clean_row, rule)
+        assert plan.action == AppConstants.BATCH_PLAN_ACTION_SKIP_COMPLIANT
+        assert all(c.chip_id != "tag:clear_track_names" for c in plan.chips)
+
+    def test_enqueued_job_enforces_title_and_tag_stripping_even_if_cached_probe_flags_false(self) -> None:
+        # Cached probe has empty title and no global_tags/track_tags, but audio needs conversion
+        raw_aac = _make_raw_probe(
+            title="",
+            tracks=[
+                {"id": 0, "type": "video", "codec": "HEVC", "properties": {"language": "und", "default_track": True}},
+                {"id": 1, "type": "audio", "codec": "AAC", "properties": {"language": "eng", "default_track": True, "audio_channels": 6}},
+            ],
+        )
+        row = _make_media_row(
+            file_id=103,
+            container_title="",
+            has_global_tags=False,
+            has_aac_51=True,
+            has_ac3_eac3=False,
+            raw_json=raw_aac,
+        )
+        rule = BatchRuleSpec(
+            container=BatchContainerRule(
+                title_action="clear",
+                strip_global_tags=True,
+                strip_track_tags=True,
+                clear_track_names=True,
+            ),
+            audio=BatchAudioRule(enabled=True, target_codec="eac3"),
+        )
+        plan = compile_batch_rule_for_file(row, rule)
+        assert plan.action == AppConstants.BATCH_PLAN_ACTION_ENQUEUE
+        assert plan.job_config is not None
+        assert plan.job_config.container.title == ""
+        assert plan.job_config.container.strip_global_tags is True
+        assert plan.job_config.container.strip_track_tags is True
+
+
 
 
 

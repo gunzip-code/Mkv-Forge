@@ -11325,6 +11325,16 @@
                       class="h-4 w-4 shrink-0 rounded border-default bg-surface text-accent" />
                   </label>
 
+                  <label class="flex items-center justify-between gap-2 cursor-pointer"
+                    :class="batchModal.rule.container.smart_fill_track_names ? 'opacity-55' : ''">
+                    <span class="text-ink-primary">Clear track name labels on all kept tracks</span>
+                    <input type="checkbox" x-model="batchModal.rule.container.clear_track_names"
+                      :disabled="batchModal.rule.container.smart_fill_track_names"
+                      @change="onBatchRuleChange(C.BATCH.OVERRIDE_CLEAR_TRACK_NAMES)"
+                      aria-label="Clear track name labels on all kept tracks"
+                      class="h-4 w-4 shrink-0 rounded border-default bg-surface text-accent disabled:cursor-not-allowed disabled:opacity-60" />
+                  </label>
+
                   <label class="flex items-center justify-between gap-2 cursor-pointer">
                     <span class="text-ink-primary">Smart Fill clean track names on all kept tracks</span>
                     <input type="checkbox" x-model="batchModal.rule.container.smart_fill_track_names"
@@ -12480,6 +12490,13 @@
                 <span>Strip chapters</span>
                 <input type="checkbox" x-model="templateModal.rule.container.strip_chapters"
                   class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary"
+                :class="templateModal.rule.container.smart_fill_track_names ? 'opacity-55' : ''">
+                <span>Clear track names</span>
+                <input type="checkbox" x-model="templateModal.rule.container.clear_track_names"
+                  :disabled="templateModal.rule.container.smart_fill_track_names"
+                  class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent disabled:cursor-not-allowed disabled:opacity-60" />
               </label>
               <label class="flex cursor-pointer items-center justify-between gap-2 rounded-ui-sm border border-subtle bg-inset/50 px-3 py-2.5 text-xs text-ink-primary">
                 <span>Smart Fill track names</span>

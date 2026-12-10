@@ -1294,6 +1294,7 @@ class AppConstants:
     BATCH_OVERRIDE_STRIP_ATTACHMENTS: str = "strip_attachments"
     BATCH_OVERRIDE_STRIP_CHAPTERS: str = "strip_chapters"
     BATCH_OVERRIDE_SMART_FILL_NAMES: str = "smart_fill_track_names"
+    BATCH_OVERRIDE_CLEAR_TRACK_NAMES: str = "clear_track_names"
     BATCH_OVERRIDE_REBUILD_CONTAINER: str = "rebuild_container"
     BATCH_OVERRIDE_OUTPUT_FILENAME: str = "output_filename"
     BATCH_RENAME_START_DEFAULT: int = 1

@@ -820,6 +820,7 @@ class TestIndexHtmlStructure:
             "templateModal.rule.container.strip_track_tags",
             "templateModal.rule.container.strip_attachments",
             "templateModal.rule.container.strip_chapters",
+            "templateModal.rule.container.clear_track_names",
             "templateModal.rule.container.smart_fill_track_names",
             "templateModal.rule.container.rebuild_container",
             "templateAudioSupportsDolbySkip()",

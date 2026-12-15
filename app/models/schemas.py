@@ -1036,7 +1036,7 @@ class AudioConversionConfig(BaseModel):
     audio_dynamics: Literal["original", "dialogue_boost", "night_mode"] = (
         AppConstants.DEFAULT_AUDIO_DYNAMICS  # type: ignore[assignment]
     )
-    track_title: str = "EAC3 5.1"
+    track_title: str = "Converted Audio"
     language: str = "eng"
     set_as_default: bool = True
     drop_source_track: bool = False

@@ -624,7 +624,7 @@ class TestIndexHtmlStructure:
         assert 'x-text="editorBackLabel"' not in ed_block
         assert 'x-show="editorDiscardConfirmOpen"' in html
         discard_idx = html.index('x-show="editorDiscardConfirmOpen"')
-        discard_block = html[discard_idx : discard_idx + 2200]
+        discard_block = html[discard_idx : discard_idx + 2600]
         assert "z-[55]" in discard_block
         assert 'role="alertdialog"' in discard_block
         assert "cancelDiscardEditorChanges()" in discard_block

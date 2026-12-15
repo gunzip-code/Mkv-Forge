@@ -40,7 +40,7 @@ class TestPhase6FrontendLandmarks:
         assert "Import Audio…" in html
         assert "Base Audio Track (Source)" in html
         assert "Convert Audio To" in html
-        assert "Dolby Ready" in html
+        assert "Dolby Audio Present" in html
         assert "Advanced Settings" in html
         assert "Audio Index 0 • Default" in html
         assert "Demoted (non-default)" in html
@@ -199,11 +199,11 @@ class TestEditorJsLogicAndBackendContract:
         )
         out = json.loads(proc.stdout)
 
-        # Logical codec dropdown matrix verified!
-        assert out["eac3Options"] == ["ac3", "aac"]
-        assert out["ac3Options"] == ["aac"]
-        assert out["aacOptions"] == ["eac3", "ac3"]
-        assert out["dtsOptions"] == ["eac3", "ac3", "aac"]
+        # Logical codec dropdown matrix verified (universal matrix includes Opus).
+        assert out["eac3Options"] == ["ac3", "aac", "opus"]
+        assert out["ac3Options"] == ["aac", "opus"]
+        assert out["aacOptions"] == ["eac3", "ac3", "opus"]
+        assert out["dtsOptions"] == ["eac3", "ac3", "aac", "opus"]
 
         # No-Op Submit Guard & Keep Both default verified!
         assert out["defaultOutputMode"] == "keep_both"

@@ -5,6 +5,7 @@
   const Api = global.MKVForgeApi;
   const Fmt = global.MKVForgeFormatters;
   const Ed = global.MKVForgeEditor;
+  const FocusManager = global.MKVForgeFocusManager || null;
   const Ch = global.MKVForgeChapters || null;
   const ChCtrl = global.MKVForgeChaptersController || {
     createMethods: () => ({}),
@@ -763,6 +764,7 @@
       editorExternalChange: null,
       editorFile: null,
       editor: null,
+      editorSelectedTrackId: null,
       editorSubmitting: false,
       editorRescanning: false,
       editorDiscardConfirmOpen: false,
@@ -919,6 +921,7 @@
       _hiddenCloseTimer: null,
       _libraryAbortController: null,
       _mobileNav: null,
+      _focusManager: null,
       _mobileNavSyncQueued: false,
       _lastHandledNavHash: "",
       _missingFolderFallbackOrigin: null,
@@ -930,6 +933,19 @@
         this._mobileNav = NavHistory
           ? NavHistory.createMobileNavManager({ win: window })
           : null;
+        if (
+          FocusManager &&
+          !this._focusManager &&
+          typeof document !== "undefined" &&
+          document &&
+          typeof document.querySelectorAll === "function"
+        ) {
+          try {
+            this._focusManager = FocusManager.install({ document, window });
+          } catch (_err) {
+            this._focusManager = null;
+          }
+        }
         this._applyHashState(window.location.hash, false);
         if (!window.location.hash) {
           this._syncUrlHash(true);
@@ -1157,6 +1173,31 @@
         this.bootstrapSessionAndData();
       },
 
+      skipToMain(event) {
+        if (event && typeof event.preventDefault === "function") {
+          event.preventDefault();
+        }
+        if (
+          typeof document === "undefined" ||
+          !document ||
+          typeof document.getElementById !== "function"
+        ) {
+          return;
+        }
+        const target = document.getElementById("main-content");
+        if (!target) return;
+        if (
+          typeof target.hasAttribute === "function" &&
+          typeof target.setAttribute === "function" &&
+          !target.hasAttribute("tabindex")
+        ) {
+          target.setAttribute("tabindex", "-1");
+        }
+        if (typeof target.focus === "function") {
+          target.focus();
+        }
+      },
+
       get isLoginRequired() {
         return (
           this.authReady &&
@@ -1193,6 +1234,26 @@
             p.preset !== "neutral" &&
             (p.preset !== "custom" || p.supportedCodecs.length > 0)
         );
+      },
+
+      get settingsProfileShortLabel() {
+        const profile = this.activePlaybackProfile;
+        const presetObj = PP.getPresetById(profile.preset);
+        if (presetObj) return presetObj.shortLabel;
+        if (profile.preset === "custom") {
+          return `Custom (${PP.formatChannelCapLabel(profile.maxChannels)})`;
+        }
+        return "No system selected";
+      },
+
+      get settingsProfileSupportedSummary() {
+        return PP.formatSupportedCodecSummary(
+          this.activePlaybackProfile.supportedCodecs
+        );
+      },
+
+      get settingsProfileChannelsLabel() {
+        return PP.formatChannelCapLabel(this.activePlaybackProfile.maxChannels);
       },
 
       get isLocalAuthEnabled() {
@@ -3159,6 +3220,10 @@
         this.editor.advancedOpen = willOpen;
         if (!willOpen) return;
 
+        this._scrollEditorAdvancedIntoView();
+      },
+
+      _scrollEditorAdvancedIntoView() {
         const scrollIntoView = () => {
           const refs = this.$refs || {};
           this._scrollElementIntoModalView(
@@ -3171,6 +3236,25 @@
         } else {
           Promise.resolve().then(scrollIntoView);
         }
+      },
+
+      toggleEditorCardMode() {
+        if (!this.editor) return;
+        this.editor.cardMode =
+          this.editor.cardMode === C.EDITOR.CARD_MINIMAL
+            ? C.EDITOR.CARD_ADVANCED
+            : C.EDITOR.CARD_MINIMAL;
+      },
+
+      selectTrack(trackId) {
+        if (!this.editor || this.isEditorFileBusy) return;
+        this.editorSelectedTrackId =
+          this.editorSelectedTrackId === trackId ? null : trackId;
+      },
+
+      get editorSelectedTrack() {
+        if (!this.editor || this.editorSelectedTrackId === null) return null;
+        return this.editor.tracks.find((t) => t.id === this.editorSelectedTrackId) || null;
       },
 
       get cliPreviewFingerprint() {
@@ -3814,12 +3898,24 @@
         return Boolean(this.settingsModalOpen || this.route === C.ROUTES.SETTINGS);
       },
 
+      _normalizeSettingsSection(sectionId) {
+        if (!sectionId) return sectionId;
+        const legacyAudioSection =
+          C.SETTINGS_SECTIONS && C.SETTINGS_SECTIONS.AUDIO_TRACKS;
+        if (legacyAudioSection && sectionId === legacyAudioSection) {
+          return C.SETTINGS_SECTIONS.PLAYBACK_PROFILE;
+        }
+        return sectionId;
+      },
+
       openSettings(sectionId = null) {
         this.scanMenuOpen = false;
         this.folderBarMenuOpen = false;
         this.bulkActionsMenuOpen = false;
         this.closeContextMenu();
-        const nextSection = sectionId || C.SETTINGS_SECTIONS.APPEARANCE;
+        const nextSection = this._normalizeSettingsSection(
+          sectionId || C.SETTINGS_SECTIONS.APPEARANCE
+        );
         this.activeSettingsSection = nextSection;
         this.mobileSettingsSection = nextSection;
         this.settingsModalOpen = true;
@@ -3846,17 +3942,19 @@
 
       selectWebSettingsSection(sectionId) {
         if (!sectionId) return;
-        this.activeSettingsSection = sectionId;
-        this.mobileSettingsSection = sectionId;
+        const normalized = this._normalizeSettingsSection(sectionId);
+        this.activeSettingsSection = normalized;
+        this.mobileSettingsSection = normalized;
       },
 
       toggleMobileSettingsSection(sectionId) {
         if (!sectionId) return;
-        if (this.mobileSettingsSection === sectionId) {
+        const normalized = this._normalizeSettingsSection(sectionId);
+        if (this.mobileSettingsSection === normalized) {
           this.mobileSettingsSection = null;
         } else {
-          this.mobileSettingsSection = sectionId;
-          this.activeSettingsSection = sectionId;
+          this.mobileSettingsSection = normalized;
+          this.activeSettingsSection = normalized;
         }
       },
 
@@ -5567,6 +5665,58 @@
           return `Playback Profile is Neutral — defaults to ${resolvedLabel}.`;
         }
         return `Always defaults to ${resolvedLabel} in File Editor & Batch Studio (overrides Playback Profile).`;
+      },
+
+      get isDefaultAudioCodecAuto() {
+        const value = String(
+          (this.userSettings && this.userSettings.default_audio_codec) || "auto"
+        ).toLowerCase();
+        return !(C.EDITOR.ALL_TARGET_CODECS || []).includes(value);
+      },
+
+      get settingsAudioFormatSourceLabel() {
+        if (!this.isDefaultAudioCodecAuto) return "Custom override";
+        if (this.isPlaybackProfileConfigured) {
+          return `From ${this.settingsProfileShortLabel}`;
+        }
+        return "App default";
+      },
+
+      get effectiveAudioQualityLabel() {
+        const tiers = C.SETTINGS_OPTIONS.AUDIO_QUALITY_TIERS || [];
+        const match = tiers.find((tier) => tier.id === this.effectiveAudioQuality);
+        return match ? match.label : "High";
+      },
+
+      get defaultAudioCodecProfileConflict() {
+        if (this.isDefaultAudioCodecAuto) return null;
+        if (!this.isPlaybackProfileConfigured) return null;
+        const profile = this.activePlaybackProfile;
+        const codec = String(
+          (this.userSettings && this.userSettings.default_audio_codec) || ""
+        ).toLowerCase();
+        if (!codec || PP.isCodecSupportedByProfile(profile, codec)) return null;
+        const suggestedCodec = profile.preferredCodec;
+        return {
+          codec,
+          codecLabel: Ed.getCodecMeta(codec).displayLabel || codec.toUpperCase(),
+          profileLabel: this.settingsProfileShortLabel,
+          suggestedCodec,
+          suggestedLabel:
+            Ed.getCodecMeta(suggestedCodec).displayLabel ||
+            String(suggestedCodec || "").toUpperCase(),
+        };
+      },
+
+      get settingsAudioOutcomeSummary() {
+        const meta = Ed.getCodecMeta(this.resolvedDefaultAudioCodec);
+        const codecLabel =
+          meta.displayLabel || meta.label || String(this.resolvedDefaultAudioCodec).toUpperCase();
+        const source = this.settingsAudioFormatSourceLabel;
+        if (meta.isLossless) {
+          return `New files are converted to ${codecLabel} (lossless) · source: ${source}.`;
+        }
+        return `New files are converted to ${codecLabel} at ${this.effectiveAudioQualityLabel} quality · source: ${source}.`;
       },
 
       get audioQualityReadout() {

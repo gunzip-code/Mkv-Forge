@@ -130,6 +130,7 @@ class TestDesignSystemTokensAndPrimitives:
             ".ui-menu-item-active",
             ".ui-menu-item-danger",
             ".ui-menu-divider",
+            ".ui-skip-link",
         )
         for selector in required_primitives:
             assert selector in input_css, f"Missing primitive in input.css: {selector}"
@@ -583,15 +584,25 @@ class TestDesignSystemTokensAndPrimitives:
         p_media_only = lib_sec_block.index("Show Media Files Only")
         assert p_view < p_layout < p_cover < p_vmeta < p_page < p_media_only
 
-        # 3. Audio & Track Defaults puts Preferred Track Language first
-        audio_sec_start = html.index("<!-- Section 2B: Audio & Track Defaults -->")
+        # 3. Sound System & Defaults merges the old Audio & Track Defaults section:
+        #    system profile -> derived audio defaults -> naming/language, in that order.
+        audio_sec_start = html.index("<!-- Section 2A: Sound System & Defaults")
         out_sec_start = html.index("<!-- Section 3: Output, Metadata & Safety -->", audio_sec_start)
         audio_sec_block = html[audio_sec_start:out_sec_start]
+        assert "<!-- Section 2B: Audio & Track Defaults -->" not in html
+        assert audio_sec_block.index("1 · Your System") < audio_sec_block.index(
+            "2 · What We'll Do"
+        )
         assert (
-            audio_sec_block.index("Preferred Track Language")
-            < audio_sec_block.index("Default Target Codec")
+            audio_sec_block.index("Default Target Codec")
             < audio_sec_block.index("Default Audio Quality")
-            < audio_sec_block.index("Smart Fill Track Format")
+            < audio_sec_block.index("settingsAudioOutcomeSummary")
+        )
+        assert audio_sec_block.index("3 · Naming") < audio_sec_block.index(
+            "Preferred Track Language"
+        )
+        assert audio_sec_block.index("Preferred Track Language") < audio_sec_block.index(
+            "Smart Fill Track Format"
         )
 
         # 4. Output, Metadata & Safety is split into two labeled cards

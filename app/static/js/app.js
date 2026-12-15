@@ -764,7 +764,6 @@
       editorExternalChange: null,
       editorFile: null,
       editor: null,
-      editorSelectedTrackId: null,
       editorSubmitting: false,
       editorRescanning: false,
       editorDiscardConfirmOpen: false,
@@ -3236,25 +3235,6 @@
         } else {
           Promise.resolve().then(scrollIntoView);
         }
-      },
-
-      toggleEditorCardMode() {
-        if (!this.editor) return;
-        this.editor.cardMode =
-          this.editor.cardMode === C.EDITOR.CARD_MINIMAL
-            ? C.EDITOR.CARD_ADVANCED
-            : C.EDITOR.CARD_MINIMAL;
-      },
-
-      selectTrack(trackId) {
-        if (!this.editor || this.isEditorFileBusy) return;
-        this.editorSelectedTrackId =
-          this.editorSelectedTrackId === trackId ? null : trackId;
-      },
-
-      get editorSelectedTrack() {
-        if (!this.editor || this.editorSelectedTrackId === null) return null;
-        return this.editor.tracks.find((t) => t.id === this.editorSelectedTrackId) || null;
       },
 
       get cliPreviewFingerprint() {

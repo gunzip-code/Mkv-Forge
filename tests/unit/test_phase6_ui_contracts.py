@@ -61,7 +61,9 @@ class TestPhase6AccessibleAppShell:
             assert ".ui-skip-link" in css
             assert ".ui-skip-link:focus" in css or ".ui-skip-link:focus," in css
 
-    def test_primary_navigation_marks_active_route_and_track_rows_support_space(self) -> None:
+    def test_primary_navigation_marks_active_route_and_editor_has_no_duplicate_density_toggle(
+        self,
+    ) -> None:
         html = HTML_PATH.read_text(encoding="utf-8")
         assert html.count(
             ':aria-current="route === C.ROUTES.JOBS ? \'page\' : \'false\'"'
@@ -73,8 +75,21 @@ class TestPhase6AccessibleAppShell:
             ':aria-current="route === C.ROUTES.DASHBOARD ? \'page\' : \'false\'"'
             in html
         )
-        assert '@keydown.enter="selectTrack(row.track.id)"' in html
-        assert '@keydown.space.prevent="selectTrack(row.track.id)"' in html
+        # The Minimal/Advanced segmented control never changed layout and the
+        # read-only Track Inspector duplicated the inline track rows. Both were
+        # removed instead of leaving dead progressive-disclosure surfaces.
+        assert "Editor card density" not in html
+        assert "toggleEditorCardMode" not in html
+        assert "Track Inspector" not in html
+        assert "selectTrack(" not in html
+        # Disabled tracks collapse to their summary line instead of keeping a
+        # disabled metadata body in the layout.
+        assert (
+            'x-show="row.track.enabled &amp;&amp; !row.isDroppedByAudioFix" class="relative"'
+            in html
+            or 'x-show="row.track.enabled && !row.isDroppedByAudioFix" class="relative"'
+            in html
+        )
 
     def test_focus_manager_loads_locally_before_app_and_alpine(self) -> None:
         html = HTML_PATH.read_text(encoding="utf-8")

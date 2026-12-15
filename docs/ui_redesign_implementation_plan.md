@@ -82,21 +82,16 @@ Goal: Replace the hardcoded EAC3 5.1-centric editor with a universal, task-based
   - [x] Changed `text-[10px]` → `text-xs` for sync delay field to comply with design system tests
 
 - [x] **2.4 Operation Stack (Center Column — Modular Cards)**
-  - [x] `constants.js`: Added `CARD_MINIMAL` / `CARD_ADVANCED` constants
-  - [x] `editor.js`: Added `cardMode: C.EDITOR.CARD_MINIMAL` to editor state
-  - [x] `app.js`: Added `toggleEditorCardMode()`
-  - [x] `index.html`: Added editor header with Minimal/Advanced segmented toggle
+  - [x] **Minimal/Advanced card toggle — removed.** `CARD_MINIMAL`/`CARD_ADVANCED`, `editor.cardMode`, `toggleEditorCardMode()`, and the segmented control had no layout conditionals, so switching them changed nothing except the button styling. Advanced Settings keeps its real collapsed/expanded state via `editor.advancedOpen`.
   - [x] Audio conversion is edited in exactly one place: the Add/Convert modal (`openAddAudioChoice` / `editAddedAudio` → `confirmAddAudio`). The duplicate inline "Audio Conversion" card and its dead card-only getters/handlers were removed; the `[NEW]` track row shows the summary and its **Edit** button reopens the modal.
   - [x] `index.html`: Changed `formatChannelLabel` fallback from "5.1" to "Unknown" (universal)
   - [x] `index.html`: Added sync delay field to source audio track rows
-  - [x] New tests in `test_audio_matrix.py`: `TestCardModeToggle`, `TestAudioConversionCardState` (all fields, drop source track, dynamics guard)
+  - [x] New tests in `test_audio_matrix.py`: `TestAudioConversionCardState` (all fields, drop source track, dynamics guard)
 
 - [x] **2.5 Track Inspector + Job Preview (Right Column)**
-  - [x] `app.js`: Added `editorSelectedTrackId` state, `selectTrack(trackId)` method, `editorSelectedTrack` computed property
-  - [x] `index.html`: Track rows are clickable for selection with selected styling (accent background, left border, ring)
-  - [x] `index.html`: Added Track Inspector panel showing deep track properties (ID, type, codec, codec ID, language, IETF, channels, audio index, subtitle index, subtitle format, dimensions, size, sync delay, min timestamp, track name, flags, enabled state)
+  - [x] **Track Inspector — removed.** It was a read-only panel repeating the inline row (codec, language, size, sync, flags, enabled); selecting a row added a whole extra section for no editable action. Track rows keep their inline checkbox, language, sync, flags, and name controls.
+  - [x] Disabled source tracks now collapse to their summary line: the name field and actions are hidden instead of rendered disabled, removing wasted vertical space per excluded track.
   - [x] `index.html`: No separate Job Preview section in the main body — the CLI preview lives only in **Advanced Settings** (stages with tool/label/command, Copy / Copy All / Refresh, instant-edit mode tag and skip reason)
-  - [x] `app.js`: Track inspector displays when `editorSelectedTrackId` is set; deselectable by clicking selected track again or Close Inspector button
 
 - [x] **2.6 Bottom Bar — Job Controls**
   - [x] `index.html`: Bottom bar already had 1-line pending changes summary via `editorPendingSummary`
@@ -162,8 +157,8 @@ Goal: Translate the design system into working code.
   - [ ] Ensure `source_minimum_timestamp_ns` defaults to `0` for converted audio (no inherited `+20ms` unless user sets it) — **deferred by user** (not needed; inherited minimum timestamp is left as-is). Payload serialization is tested in `tests/unit/test_phase6_ui_contracts.py`.
 
 - [x] **6.2 `app.js` UI Rendering**
-  - [x] Render dashboard widgets, operation cards, track matrix, inspector panel
-  - [x] Implement Minimal/Advanced toggle state (`editor.cardMode` + `toggleEditorCardMode()`; dashboard-level Phase 5 control intentionally left untouched)
+  - [x] Render dashboard widgets, operation cards, track matrix
+  - [x] Editor header density toggle removed: it had no rendering branches and the inspector duplicated inline track rows (see 2.4/2.5)
   - [x] Wire bottom bar job controls with live pending summary
 
 - [x] **6.3 `index.html` Structure**

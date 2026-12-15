@@ -632,8 +632,6 @@ window.MKVForgeConstants = Object.freeze({
     CODEC_OPUS: "opus",
     CODEC_FLAC: "flac",
     ALL_TARGET_CODECS: Object.freeze(["eac3", "ac3", "aac", "opus", "flac"]),
-    CARD_MINIMAL: "minimal",
-    CARD_ADVANCED: "advanced",
     CHANNEL_COUNTS: Object.freeze({
       MONO: 1,
       STEREO: 2,

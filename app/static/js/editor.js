@@ -1188,7 +1188,6 @@
       },
       rebuildContainer: false,
       advancedOpen: false,
-      cardMode: EDITOR.CARD_MINIMAL,
       confirmNoVideo: false,
     };
   }

@@ -37,7 +37,7 @@ Goal: The dashboard opens as a powerful command center, not an empty state. Ever
   - [x] Bottom scroll clearance (`100dvh`, `env(safe-area-inset-bottom)`)
 
 - [x] **1.2 Dashboard Widgets**
-  - [x] **Quick Start**: large action tiles — Open File, Open Folder, Start Batch, Watch Folder
+  - **Quick Start tiles — removed.** Open File hid its upload destination, Open Folder duplicated the sidebar/Indexed Library KPI, Start Batch opened Jobs instead of a folder-scoped Batch Studio, and Watch Folder duplicated the Automation and Watch Folders panels below. The dashboard now links only to destination-aware surfaces.
   - [x] **Recent Files**: file name, duration, last operation, status badge, resume/re-scan button (Recent Activity)
   - [x] **Active Jobs**: running mux/convert jobs with progress bar, speed, ETA, cancel button (engine metrics strip)
   - [x] **Watch Folders**: list of auto-processing directories, status, files processed today

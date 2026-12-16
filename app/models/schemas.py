@@ -241,6 +241,8 @@ class MediaFileListResponse(BaseModel):
     limit: int
     total_pages: int
     folders: list[str]
+    focus_file_id: int | None = None
+    focus_index: int | None = None
     audio_types: list[str] = Field(default_factory=list)
     facets: LibraryFacets = Field(default_factory=LibraryFacets)
     subfolders: list[FolderTreeEntry] = Field(default_factory=list)

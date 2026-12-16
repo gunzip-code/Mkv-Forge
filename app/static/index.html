@@ -43,7 +43,7 @@
       } catch (_e) { }
     })();
   </script>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.13" />
+  <link rel="stylesheet" href="/static/css/app.css?v=0.1.0-p19.14" />
   <script defer src="/static/js/constants.js?v=0.1.0-p19.29"></script>
   <script defer src="/static/js/theme.js?v=0.1.0-p17.1"></script>
   <script defer src="/static/js/i18n.js?v=0.1.0-p12.2"></script>
@@ -2062,8 +2062,9 @@
                     @touchstart.passive="startFileLongPress(file, $event)"
                     @touchmove.passive="moveFileLongPress($event)" @touchend="endFileLongPress()"
                     @touchcancel="endFileLongPress()"
+                    :data-file-id="file.id"
                     class="ui-touch-tile select-none group relative flex min-h-[152px] min-w-0 flex-col overflow-hidden rounded-ui-lg border transition duration-150"
-                    :class="isFileBusy(file) ? 'border-accent/60 bg-accent/[0.06] shadow-panel' : (isFileSelected(file.id) ? 'border-accent bg-accent/[0.08] shadow-panel' : 'border-subtle bg-surface shadow-panel hover:border-default hover:shadow-elevated')">
+                    :class="[isFileBusy(file) ? 'border-accent/60 bg-accent/[0.06] shadow-panel' : (isFileSelected(file.id) ? 'border-accent bg-accent/[0.08] shadow-panel' : 'border-subtle bg-surface shadow-panel hover:border-default hover:shadow-elevated'), highlightedFileId === file.id ? 'ring-2 ring-inset ring-accent/70 border-accent/70' : '']">
                     <!-- Top-Left Selection Checkbox (hidden while file is processing or scanning; pointer-events-none when hidden on desktop) -->
                     <label x-show="!isFileLocked(file)"
                       class="absolute left-2 top-2 z-10 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-ui-sm transition"
@@ -2216,8 +2217,9 @@
                     @touchstart.passive="startFileLongPress(file, $event)"
                     @touchmove.passive="moveFileLongPress($event)" @touchend="endFileLongPress()"
                     @touchcancel="endFileLongPress()"
+                    :data-file-id="file.id"
                     class="ui-touch-tile select-none ui-row relative min-w-0 overflow-hidden px-3.5 py-3"
-                    :class="isFileBusy(file) ? 'bg-accent/[0.06]' : (isFileSelected(file.id) ? 'bg-accent/[0.08]' : '')">
+                    :class="[isFileBusy(file) ? 'bg-accent/[0.06]' : (isFileSelected(file.id) ? 'bg-accent/[0.08]' : ''), highlightedFileId === file.id ? 'ring-2 ring-inset ring-accent/70' : '']">
                     <div class="flex min-w-0 items-start gap-2.5">
                       <input x-show="mobileSelectMode || selectedFileCount > 0" type="checkbox"
                         :checked="isFileSelected(file.id)" :disabled="isFileLocked(file)"
@@ -2357,7 +2359,8 @@
                   <tbody class="divide-y divide-[var(--color-border-subtle)]">
                     <template x-for="file in files" :key="file.id">
                       <tr @contextmenu.prevent="openFileContextMenu(file, $event)" class="ui-row"
-                        :class="isFileBusy(file) ? 'bg-accent/[0.06]' : (isFileSelected(file.id) ? 'bg-accent/[0.08]' : '')">
+                        :data-file-id="file.id"
+                        :class="[isFileBusy(file) ? 'bg-accent/[0.06]' : (isFileSelected(file.id) ? 'bg-accent/[0.08]' : ''), highlightedFileId === file.id ? 'ring-2 ring-inset ring-accent/70 bg-accent/[0.08]' : '']">
                         <td class="pl-3.5 pr-1 py-3 align-top">
                           <input type="checkbox" :checked="isFileSelected(file.id)" :disabled="isFileLocked(file)"
                             @change="toggleFileSelection(file.id)" :aria-label="`Select ${file.filename}`"

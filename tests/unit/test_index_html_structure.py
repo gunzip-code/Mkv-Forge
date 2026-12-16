@@ -189,7 +189,7 @@ class TestIndexHtmlStructure:
         input_css = (
             INDEX_HTML_PATH.parents[2] / "frontend" / "input.css"
         ).read_text(encoding="utf-8")
-        assert "/static/css/app.css?v=0.1.0-p19.13" in html
+        assert "/static/css/app.css?v=0.1.0-p19.14" in html
         assert "/static/js/constants.js?v=0.1.0-p19.29" in html
         assert "/static/js/api.js?v=0.1.0-p19.23" in html
         assert "/static/js/chapters.js?v=0.1.0-p19.2" in html

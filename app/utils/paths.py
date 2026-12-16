@@ -54,6 +54,30 @@ def to_relative_storage_path(file_path: Path, storage_root: Path) -> str:
     return resolved_file.relative_to(resolved_root).as_posix()
 
 
+def normalize_storage_filepath(raw_path: str, storage_root: Path) -> str:
+    """Normalize a client-supplied filepath to a storage-relative POSIX path.
+
+    Absolute paths that resolve inside ``storage_root`` are converted to their
+    relative form. Root-relative POSIX paths (such as ``/Movies/Film.mkv``) and
+    Windows separators are normalized to ``Movies/Film.mkv``. Paths that cannot
+    be resolved inside the storage root are left intact for existing safety
+    validation to reject.
+    """
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return ""
+    posix = raw.replace("\\", "/")
+    candidate = Path(posix)
+    if candidate.is_absolute():
+        try:
+            resolved = safe_resolve_path(candidate, storage_root)
+        except (PathSafetyError, OSError, ValueError):
+            resolved = None
+        if resolved is not None:
+            return to_relative_storage_path(resolved, storage_root)
+    return posix.lstrip("/")
+
+
 def extract_folder(rel_filepath: str) -> str:
     """Return display folder path (e.g., '/Movies/English' or '/')."""
     parent = PurePosixPath(rel_filepath).parent.as_posix()

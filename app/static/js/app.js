@@ -748,6 +748,7 @@
       sortOrder: C.SORT_ORDERS.ASC,
       page: C.PAGINATION.DEFAULT_PAGE,
       limit: C.PAGINATION.DEFAULT_LIMIT,
+      highlightedFileId: null,
       rescanningIds: {},
       thumbLoadErrors: {},
       otherThumbLoadErrors: {},
@@ -755,6 +756,9 @@
       _libraryRequestSeq: 0,
       _loadedLibraryFolderScope: null,
       _libraryChangedTimer: null,
+      _pendingLibraryFocus: null,
+      _pendingFileFocusId: null,
+      _fileFocusTimer: null,
 
       // File Editor state (Screen 3: #/files/{id})
       editorFileId: null,
@@ -4069,6 +4073,47 @@
         }
       },
 
+      _scheduleLibraryFileFocus(fileId) {
+        const targetId = Number(fileId);
+        if (!targetId) return;
+        const runFocus = () => {
+          if (this.route !== C.ROUTES.LIBRARY) return;
+          const root = typeof document !== "undefined" ? document : null;
+          if (!root || typeof root.querySelectorAll !== "function") return;
+          const matches = Array.from(
+            root.querySelectorAll(`[data-file-id="${targetId}"]`)
+          );
+          const target =
+            matches.find((el) => el && el.offsetParent !== null) ||
+            matches[0] ||
+            null;
+          if (!target) return;
+          if (typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+          this.highlightedFileId = targetId;
+          if (this._fileFocusTimer !== null) {
+            clearTimeout(this._fileFocusTimer);
+          }
+          this._fileFocusTimer = setTimeout(() => {
+            this.highlightedFileId = null;
+            this._fileFocusTimer = null;
+          }, 2600);
+        };
+        const scheduleFrame = () => {
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(runFocus);
+          } else {
+            setTimeout(runFocus, 0);
+          }
+        };
+        if (typeof this.$nextTick === "function") {
+          this.$nextTick(scheduleFrame);
+        } else {
+          scheduleFrame();
+        }
+      },
+
       returnToLibraryOrigin() {
         const origin = this._getLibraryReturnOrigin();
         if (!origin || !origin.hash) return false;
@@ -4652,10 +4697,11 @@
       openJobFolder(job) {
         if (!job) return;
         const targetFolder = Fmt.resolveJobFolder(job);
+        const focusFilepath = Fmt.resolveJobFocusPath(job);
         if (this.jobsDrawerOpen) {
           this.closeJobsDrawer();
         }
-        this.openFolderInLibrary(targetFolder);
+        this.openFolderInLibrary(targetFolder, { focusFilepath });
       },
 
       openFileFolder(file) {
@@ -4679,11 +4725,21 @@
         this.openFolderInLibrary(targetFolder);
       },
 
-      openFolderInLibrary(folderPath) {
+      openFolderInLibrary(folderPath, { focusFilepath = null } = {}) {
         this.scanMenuOpen = false;
         this.closeContextMenu();
         this._clearLibraryReturnOrigin();
         this._missingFolderFallbackOrigin = null;
+        this._pendingFileFocusId = null;
+        this.highlightedFileId = null;
+        if (this._fileFocusTimer !== null) {
+          clearTimeout(this._fileFocusTimer);
+          this._fileFocusTimer = null;
+        }
+        this._pendingLibraryFocus =
+          typeof focusFilepath === "string" && focusFilepath.trim()
+            ? focusFilepath.trim().replace(/\\/g, "/")
+            : null;
         const normalized = FT.normalizeFolderPath(folderPath);
         this.libraryView = C.LIBRARY_VIEWS.DIR;
         try {
@@ -6168,6 +6224,7 @@
 
         const queryText = String(this.searchQuery || "").trim();
         const isSearching = Boolean(queryText);
+        const focusFilepath = this._pendingLibraryFocus || "";
         const includeFolderScope = this.isDirView && !isSearching;
         // Search always runs recursively from root (/), and All Files is always root (/).
         const activeFolder = includeFolderScope
@@ -6200,6 +6257,7 @@
             {
               q: queryText,
               folder: activeFolder,
+              focus_filepath: focusFilepath,
               audio_type: this.audioType,
               audio_codec: this.audioCodec,
               video_codec: this.videoCodec,
@@ -6227,6 +6285,7 @@
             FT.normalizeFolderPath(this.currentDir) !== C.FOLDER_TREE.ROOT_PATH
           ) {
             this._pendingLibraryReload = false;
+            this._pendingLibraryFocus = null;
             if (!this._missingFolderFallbackOrigin) {
               this._missingFolderFallbackOrigin = FT.normalizeFolderPath(this.currentDir);
             }
@@ -6246,6 +6305,15 @@
 
           this.appliedSearchQuery = queryText;
           this._loadedLibraryFolderScope = targetScopeKey;
+          if (focusFilepath) {
+            this._pendingLibraryFocus = null;
+            const focusId = Number(data.focus_file_id) || null;
+            if (focusId) {
+              this.page = Number(data.page) || this.page;
+              this._pendingFileFocusId = focusId;
+              this._syncUrlHash(true);
+            }
+          }
           this.files = data.items || [];
           if (preserveSelection && this.selectedFileIds.length > 0) {
             const visibleIds = new Set(this.files.map((item) => item.id));
@@ -6287,6 +6355,11 @@
           }
           if (reqSeq === this._libraryRequestSeq) {
             this.libraryLoading = false;
+            if (this._pendingFileFocusId) {
+              const focusId = this._pendingFileFocusId;
+              this._pendingFileFocusId = null;
+              this._scheduleLibraryFileFocus(focusId);
+            }
             if (this._pendingLibraryReload && this.route === C.ROUTES.LIBRARY) {
               this._pendingLibraryReload = false;
               this.loadLibrary({ preserveSelection: true });

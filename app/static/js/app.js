@@ -6224,8 +6224,10 @@
 
         const queryText = String(this.searchQuery || "").trim();
         const isSearching = Boolean(queryText);
-        const focusFilepath = this._pendingLibraryFocus || "";
         const includeFolderScope = this.isDirView && !isSearching;
+        const focusFilepath = includeFolderScope
+          ? this._pendingLibraryFocus || ""
+          : "";
         // Search always runs recursively from root (/), and All Files is always root (/).
         const activeFolder = includeFolderScope
           ? FT.normalizeFolderPath(this.currentDir)
@@ -6312,6 +6314,8 @@
               this.page = Number(data.page) || this.page;
               this._pendingFileFocusId = focusId;
               this._syncUrlHash(true);
+            } else if (data.folder_exists !== false) {
+              this.showToast("File was deleted or moved.", "error");
             }
           }
           this.files = data.items || [];

@@ -183,6 +183,7 @@ class TestJobFolderFormattingAndNavigation:
             if (u.pathname === "/api/files") {{
               const folder = u.searchParams.get("folder") || "/";
               const exists = existingDirs.has(folder);
+              const focusPath = u.searchParams.get("focus_filepath") || "";
               return {{
                 ok: true,
                 status: 200,
@@ -197,6 +198,8 @@ class TestJobFolderFormattingAndNavigation:
                   total: 0,
                   total_pages: 0,
                   folder_exists: exists,
+                  focus_file_id: focusPath ? 9 : null,
+                  focus_index: focusPath ? 0 : null,
                 }}),
               }};
             }}
@@ -316,6 +319,7 @@ class TestJobFolderFormattingAndNavigation:
         let idx = 0;
         const listeners = {{ popstate: [], hashchange: [] }};
         const focusRequests = [];
+        const toasts = [];
         let scrolled = false;
         const focusTarget = {{
           offsetParent: {{}},
@@ -403,6 +407,28 @@ class TestJobFolderFormattingAndNavigation:
                   page: u.searchParams.get("page"),
                   limit: u.searchParams.get("limit"),
                 }});
+                if (focusPath.includes("Gone")) {{
+                  return {{
+                    ok: true,
+                    status: 200,
+                    json: async () => ({{
+                      items: [],
+                      folders: [],
+                      subfolders: [],
+                      other_files: [],
+                      folder_counts: {{}},
+                      audio_types: [],
+                      facets: {{}},
+                      total: 0,
+                      page: 1,
+                      limit: 2,
+                      total_pages: 0,
+                      folder_exists: true,
+                      focus_file_id: null,
+                      focus_index: null,
+                    }}),
+                  }};
+                }}
                 return {{
                   ok: true,
                   status: 200,
@@ -472,7 +498,7 @@ class TestJobFolderFormattingAndNavigation:
         app.$refs = {{}};
         app.loadDashboard = async () => {{}};
         app.loadJobs = async () => {{}};
-        app.showToast = () => {{}};
+        app.showToast = (message, type) => toasts.push({{ message, type }});
         app.limit = 2;
         app.init();
 
@@ -487,17 +513,29 @@ class TestJobFolderFormattingAndNavigation:
           await flush();
           const pageAfter = app.page;
           const highlighted = app.highlightedFileId;
+          const urlHashAfterFocus = ctx.window.location.hash;
           if (app._fileFocusTimer !== null) {{
             clearTimeout(app._fileFocusTimer);
             app._fileFocusTimer = null;
           }}
+          app.openJobFolder({{
+            status: "completed",
+            filepath: "Inbox/Gone.mkv",
+            output_filepath: "Shows/S1/Gone.remux.mkv",
+          }});
+          await flush();
+          const pageAfterMissing = app.page;
+          const highlightedAfterMissing = app.highlightedFileId;
           if (app._libraryChangedTimer !== null) clearTimeout(app._libraryChangedTimer);
           console.log(JSON.stringify({{
             focusRequests,
             pageAfter,
             highlighted,
             scrolled,
-            urlHash: ctx.window.location.hash,
+            urlHashAfterFocus,
+            pageAfterMissing,
+            highlightedAfterMissing,
+            toasts,
           }}));
         }})().catch((err) => {{
           console.error(err);
@@ -505,13 +543,19 @@ class TestJobFolderFormattingAndNavigation:
         }});
         """
         out = _run_node(script)
-        assert len(out["focusRequests"]) == 1
+        assert len(out["focusRequests"]) == 2
         assert out["focusRequests"][0]["folder"] == "/Shows/S1"
         assert out["focusRequests"][0]["focusPath"] == "Shows/S1/Ep01.remux.mkv"
+        assert out["focusRequests"][1]["focusPath"] == "Shows/S1/Gone.remux.mkv"
         assert out["pageAfter"] == 3
         assert out["highlighted"] == 77
         assert out["scrolled"] is True
-        assert "page=3" in out["urlHash"]
+        assert "page=3" in out["urlHashAfterFocus"]
+        assert out["pageAfterMissing"] == 1
+        assert out["highlightedAfterMissing"] is None
+        assert out["toasts"] == [
+            {"message": "File was deleted or moved.", "type": "error"}
+        ]
 
     def test_list_view_file_folder_navigation_and_edge_cases(self) -> None:
         html = (JS_DIR.parent / "index.html").read_text(encoding="utf-8")

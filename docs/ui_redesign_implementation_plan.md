@@ -43,7 +43,7 @@ Goal: The dashboard opens as a powerful command center, not an empty state. Ever
   - [x] **Watch Folders**: list of auto-processing directories, status, files processed today
   - [x] **System Status**: `mkvmerge`/`ffmpeg`/`ffprobe` versions, available encoders, storage path, writable (engine metrics strip)
   - [x] **Quick Templates**: one-click apply of saved automation templates to a folder
-  - **Job path deep links — in-app folder + file anchor.** Tapping a job path in Dashboard Recent Activity, Jobs History, or the Live Jobs Drawer opens that folder in Library on the paginated page containing the referenced file (`GET /api/files?focus_filepath=...`) and scrolls/highlights it. Absolute storage paths are normalized to storage-relative POSIX paths for job lookup, display, and navigation.
+  - **Job path deep links — in-app folder + file anchor.** Tapping a job path in Dashboard Recent Activity, Jobs History, or the Live Jobs Drawer opens that folder in Library on the paginated page containing the referenced file (`GET /api/files?focus_filepath=...`) and scrolls/highlights it. Absolute storage paths are normalized to storage-relative POSIX paths for job lookup, display, and navigation. If the referenced file no longer resolves in the folder (deleted or moved), an error toast reports “File was deleted or moved.” instead of failing silently.
 
 - [x] **1.3 Empty States**
   - [x] When DB is empty: clean empty state with "Run Initial Scan" primary action

@@ -5115,7 +5115,7 @@
                   <!-- CATEGORY 2: MEDIA & REMUXING                              -->
                   <!-- ========================================================= -->
                   <div class="space-y-2.5"
-                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PLAYBACK_PROFILE || activeSettingsSection === C.SETTINGS_SECTIONS.OUTPUT_METADATA || activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES) ? 'md:block' : 'md:hidden'">
+                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PLAYBACK_PROFILE || activeSettingsSection === C.SETTINGS_SECTIONS.OUTPUT_METADATA || activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES || activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION) ? 'md:block' : 'md:hidden'">
                     <p class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">Media &amp; Remuxing
                     </p>
 
@@ -5672,13 +5672,173 @@
                         </div>
                       </div>
                     </div>
+
+                    <!-- Section 2E: Watch-Folder Auto-Processing (Inbox Rules) -->
+                    <div class="ui-panel overflow-hidden"
+                      :class="activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden'">
+                      <button type="button" @click="toggleMobileSettingsSection(C.SETTINGS_SECTIONS.AUTOMATION)"
+                        :aria-expanded="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'true' : 'false'"
+                        class="ui-row flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left md:hidden">
+                        <div class="flex min-w-0 items-center gap-3">
+                          <span
+                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-ui-sm border border-subtle bg-inset text-accent">
+                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <path
+                                d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z">
+                              </path>
+                            </svg>
+                          </span>
+                          <div class="min-w-0">
+                            <p class="text-xs font-semibold text-ink-primary">Automation</p>
+                            <p class="truncate text-xs text-ink-secondary">Watch-folder auto-processing</p>
+                          </div>
+                        </div>
+                        <svg class="h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150"
+                          :class="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'rotate-180 text-accent' : ''"
+                          viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
+                        </svg>
+                      </button>
+
+                      <div class="border-t border-subtle p-3 space-y-4 sm:p-4 md:border-t-0 md:p-5 md:space-y-5"
+                        :class="[activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden', mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'block' : 'hidden']">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                          <div class="min-w-0">
+                            <h2 class="ui-section-title">Watch-Folder Auto-Processing</h2>
+                            <p class="mt-0.5 text-xs text-ink-secondary">
+                              Attach a saved Batch Template to a watched folder so newly arrived downloads are processed
+                              automatically after settling.
+                            </p>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button type="button" @click="openTemplatesSettingsSection()"
+                              class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">Manage Templates</button>
+                            <button type="button" @click="openInboxRuleEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
+                              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
+                              </svg>
+                              <span>New Rule</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- Watcher Mode Off Warning -->
+                        <div x-show="inboxState && inboxState.watchMode === 'off'"
+                          class="rounded-ui-md border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-warn)]">
+                          Filesystem watcher is currently disabled (<span class="font-mono">WATCH_MODE=off</span>).
+                          Automatic triggers require <span class="font-mono">watch</span> or
+                          <span class="font-mono">poll</span> mode — Dry-Run and Run Now remain available.
+                        </div>
+
+                        <!-- Error Banner -->
+                        <div x-show="inboxState && inboxState.error"
+                          class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
+                          x-text="inboxState && inboxState.error"></div>
+
+                        <!-- Loading State -->
+                        <div x-show="inboxState && inboxState.loading && !inboxState.loaded"
+                          class="py-6 text-center text-xs text-ink-secondary">
+                          Loading automation rules…
+                        </div>
+
+                        <!-- Empty State -->
+                        <div x-show="inboxState && inboxState.loaded && (!inboxState.rules || inboxState.rules.length === 0)"
+                          class="rounded-ui-md border border-dashed border-default bg-inset/40 px-4 py-6 text-center space-y-2">
+                          <p class="text-xs font-medium text-ink-primary">No rules configured yet</p>
+                          <p class="mx-auto max-w-md text-xs text-ink-secondary">
+                            Create a rule to watch a dedicated folder (for example <span class="font-mono">/downloads</span>)
+                            and run a saved Batch Template automatically on new files. Pre-existing files in the folder
+                            are safely baselined and skipped until you click Run Now.
+                          </p>
+                        </div>
+
+                        <!-- Rules List -->
+                        <div x-show="inboxState && inboxState.rules && inboxState.rules.length > 0" class="space-y-3">
+                          <template x-for="rule in (inboxState ? inboxState.rules : [])" :key="`inbox-rule-${rule.id}`">
+                            <div class="rounded-ui-md border border-subtle bg-inset/50 p-3.5 space-y-3">
+                              <div class="flex flex-wrap items-start justify-between gap-2.5">
+                                <div class="min-w-0 flex-1 space-y-1">
+                                  <div class="flex flex-wrap items-center gap-2">
+                                    <span class="h-2 w-2 shrink-0 rounded-full"
+                                      :class="(rule.enabled && rule.folder_exists !== false) ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
+                                      aria-hidden="true"></span>
+                                    <p class="truncate text-xs font-semibold text-ink-primary" x-text="rule.name"></p>
+                                    <span class="ui-tag font-mono text-[11px]"
+                                      x-text="rule.include_subfolders ? `${rule.folder_path}/**` : rule.folder_path"></span>
+                                    <span x-show="!rule.enabled" class="ui-status ui-status-warn text-[11px]">Paused</span>
+                                    <span x-show="rule.folder_exists === false" class="ui-status ui-status-warn text-[11px]">Folder missing</span>
+                                  </div>
+                                  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-secondary">
+                                    <span>Template: <span class="font-medium text-ink-primary" x-text="rule.template_name"></span></span>
+                                    <span aria-hidden="true">•</span>
+                                    <span class="font-mono text-[11px]"
+                                      x-text="inboxRuleEffectiveSummary(rule).label"></span>
+                                    <span x-show="inboxRuleEffectiveSummary(rule).isOverride"
+                                      class="ui-tag text-[11px]">Custom output</span>
+                                    <span x-show="inboxRuleEffectiveSummary(rule).deleteOriginal"
+                                      class="ui-status ui-status-warn text-[11px]">Deletes original</span>
+                                  </div>
+                                  <button type="button" x-show="rule.last_run_filename"
+                                    @click="openInboxRuleRunsModal(rule)"
+                                    class="inline-flex max-w-full items-center gap-1.5 text-left text-[11px] text-ink-secondary transition hover:text-ink-primary">
+                                    <span class="shrink-0 text-ink-muted">Last:</span>
+                                    <span class="min-w-0 truncate font-mono text-ink-primary" x-text="rule.last_run_filename"></span>
+                                    <span class="shrink-0" :class="inboxOutcomeBadgeClass(rule.last_run_outcome)"
+                                      x-text="inboxOutcomeLabel(rule.last_run_outcome)"></span>
+                                    <span x-show="rule.last_run_at" class="shrink-0 font-mono text-ink-muted"
+                                      x-text="Fmt.formatRelativeTime(rule.last_run_at)"></span>
+                                  </button>
+                                </div>
+
+                                <!-- Enable / Pause Toggle -->
+                                <label class="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+                                  <span x-text="rule.enabled ? 'Active' : 'Paused'"></span>
+                                  <input type="checkbox" :checked="rule.enabled"
+                                    @change="toggleInboxRuleEnabled(rule)"
+                                    :aria-label="`Toggle automation rule ${rule.name}`"
+                                    class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
+                                </label>
+                              </div>
+
+                              <!-- Stats & Metadata Row -->
+                              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5">
+                                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
+                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.queued) || 0} queued`"></span>
+                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.skipped) || 0} skipped`"></span>
+                                  <span x-show="rule.stats && rule.stats.conflict > 0"
+                                    class="ui-status ui-status-warn ui-num"
+                                    x-text="`${rule.stats.conflict} conflict`"></span>
+                                  <span class="font-mono text-ink-muted"
+                                    x-text="`Settle ${rule.min_settle_sec}s · ${rule.collision_policy === 'auto_rename' ? 'Auto-rename' : 'Skip collisions'}`"></span>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <button type="button" @click="executeInboxRuleRunNow(rule.id)"
+                                    :disabled="inboxState && inboxState.runningRuleId === rule.id"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary"
+                                    x-text="(inboxState && inboxState.runningRuleId === rule.id) ? 'Running…' : 'Run Now'"></button>
+                                  <button type="button" @click="openInboxRuleDryRun(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Dry-Run</button>
+                                  <button type="button" @click="openInboxRuleRunsModal(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Activity</button>
+                                  <button type="button" @click="openInboxRuleEditor(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary">Edit</button>
+                                  <button type="button" @click="requestDeleteInboxRule(rule)"
+                                    class="ui-btn ui-btn-xs ui-btn-secondary text-[var(--color-status-err)]">Delete</button>
+                                </div>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <!-- ========================================================= -->
                   <!-- CATEGORY 3: STORAGE & SYSTEM                              -->
                   <!-- ========================================================= -->
                   <div class="space-y-2.5"
-                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE || activeSettingsSection === C.SETTINGS_SECTIONS.MAINTENANCE || activeSettingsSection === C.SETTINGS_SECTIONS.AUTO_CLEANUP || activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION) ? 'md:block' : 'md:hidden'">
+                    :class="(activeSettingsSection === C.SETTINGS_SECTIONS.PROCESSING_PERFORMANCE || activeSettingsSection === C.SETTINGS_SECTIONS.MAINTENANCE || activeSettingsSection === C.SETTINGS_SECTIONS.AUTO_CLEANUP) ? 'md:block' : 'md:hidden'">
                     <p class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">Storage &amp; System
                     </p>
 
@@ -6115,165 +6275,6 @@
                       </div>
                     </div>
 
-                    <!-- Section 4d: Watch-Folder Auto-Processing (Inbox Rules) -->
-                    <div class="ui-panel overflow-hidden"
-                      :class="activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden'">
-                      <button type="button" @click="toggleMobileSettingsSection(C.SETTINGS_SECTIONS.AUTOMATION)"
-                        :aria-expanded="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'true' : 'false'"
-                        class="ui-row flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left md:hidden">
-                        <div class="flex min-w-0 items-center gap-3">
-                          <span
-                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-ui-sm border border-subtle bg-inset text-accent">
-                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                              <path
-                                d="M19 3H4.99c-1.11 0-1.98.89-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10z">
-                              </path>
-                            </svg>
-                          </span>
-                          <div class="min-w-0">
-                            <p class="text-xs font-semibold text-ink-primary">Automation</p>
-                            <p class="truncate text-xs text-ink-secondary">Watch-folder auto-processing</p>
-                          </div>
-                        </div>
-                        <svg class="h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150"
-                          :class="mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'rotate-180 text-accent' : ''"
-                          viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"></path>
-                        </svg>
-                      </button>
-
-                      <div class="border-t border-subtle p-3 space-y-4 sm:p-4 md:border-t-0 md:p-5 md:space-y-5"
-                        :class="[activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'md:block' : 'md:hidden', mobileSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION ? 'block' : 'hidden']">
-                        <div class="flex flex-wrap items-start justify-between gap-3">
-                          <div class="min-w-0">
-                            <h2 class="ui-section-title">Watch-Folder Auto-Processing</h2>
-                            <p class="mt-0.5 text-xs text-ink-secondary">
-                              Attach a saved Batch Template to a watched folder so newly arrived downloads are processed
-                              automatically after settling.
-                            </p>
-                          </div>
-                          <div class="flex flex-wrap items-center gap-2 shrink-0">
-                            <button type="button" @click="openTemplatesSettingsSection()"
-                              class="ui-btn ui-btn-sm ui-btn-secondary shrink-0">Manage Templates</button>
-                            <button type="button" @click="openInboxRuleEditor(null)" class="ui-btn ui-btn-sm ui-btn-primary shrink-0">
-                              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
-                              </svg>
-                              <span>New Rule</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        <!-- Watcher Mode Off Warning -->
-                        <div x-show="inboxState && inboxState.watchMode === 'off'"
-                          class="rounded-ui-md border border-[var(--color-status-warn-border)] bg-[var(--color-status-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-warn)]">
-                          Filesystem watcher is currently disabled (<span class="font-mono">WATCH_MODE=off</span>).
-                          Automatic triggers require <span class="font-mono">watch</span> or
-                          <span class="font-mono">poll</span> mode — Dry-Run and Run Now remain available.
-                        </div>
-
-                        <!-- Error Banner -->
-                        <div x-show="inboxState && inboxState.error"
-                          class="rounded-ui-md border border-[var(--color-status-err-border)] bg-[var(--color-status-err-bg)] px-3.5 py-2.5 text-xs text-[var(--color-status-err)]"
-                          x-text="inboxState && inboxState.error"></div>
-
-                        <!-- Loading State -->
-                        <div x-show="inboxState && inboxState.loading && !inboxState.loaded"
-                          class="py-6 text-center text-xs text-ink-secondary">
-                          Loading automation rules…
-                        </div>
-
-                        <!-- Empty State -->
-                        <div x-show="inboxState && inboxState.loaded && (!inboxState.rules || inboxState.rules.length === 0)"
-                          class="rounded-ui-md border border-dashed border-default bg-inset/40 px-4 py-6 text-center space-y-2">
-                          <p class="text-xs font-medium text-ink-primary">No rules configured yet</p>
-                          <p class="mx-auto max-w-md text-xs text-ink-secondary">
-                            Create a rule to watch a dedicated folder (for example <span class="font-mono">/downloads</span>)
-                            and run a saved Batch Template automatically on new files. Pre-existing files in the folder
-                            are safely baselined and skipped until you click Run Now.
-                          </p>
-                        </div>
-
-                        <!-- Rules List -->
-                        <div x-show="inboxState && inboxState.rules && inboxState.rules.length > 0" class="space-y-3">
-                          <template x-for="rule in (inboxState ? inboxState.rules : [])" :key="`inbox-rule-${rule.id}`">
-                            <div class="rounded-ui-md border border-subtle bg-inset/50 p-3.5 space-y-3">
-                              <div class="flex flex-wrap items-start justify-between gap-2.5">
-                                <div class="min-w-0 flex-1 space-y-1">
-                                  <div class="flex flex-wrap items-center gap-2">
-                                    <span class="h-2 w-2 shrink-0 rounded-full"
-                                      :class="(rule.enabled && rule.folder_exists !== false) ? 'bg-[var(--color-status-ok)]' : 'bg-[var(--color-status-warn)]'"
-                                      aria-hidden="true"></span>
-                                    <p class="truncate text-xs font-semibold text-ink-primary" x-text="rule.name"></p>
-                                    <span class="ui-tag font-mono text-[11px]"
-                                      x-text="rule.include_subfolders ? `${rule.folder_path}/**` : rule.folder_path"></span>
-                                    <span x-show="!rule.enabled" class="ui-status ui-status-warn text-[11px]">Paused</span>
-                                    <span x-show="rule.folder_exists === false" class="ui-status ui-status-warn text-[11px]">Folder missing</span>
-                                  </div>
-                                  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-secondary">
-                                    <span>Template: <span class="font-medium text-ink-primary" x-text="rule.template_name"></span></span>
-                                    <span aria-hidden="true">•</span>
-                                    <span class="font-mono text-[11px]"
-                                      x-text="inboxRuleEffectiveSummary(rule).label"></span>
-                                    <span x-show="inboxRuleEffectiveSummary(rule).isOverride"
-                                      class="ui-tag text-[11px]">Custom output</span>
-                                    <span x-show="inboxRuleEffectiveSummary(rule).deleteOriginal"
-                                      class="ui-status ui-status-warn text-[11px]">Deletes original</span>
-                                  </div>
-                                  <button type="button" x-show="rule.last_run_filename"
-                                    @click="openInboxRuleRunsModal(rule)"
-                                    class="inline-flex max-w-full items-center gap-1.5 text-left text-[11px] text-ink-secondary transition hover:text-ink-primary">
-                                    <span class="shrink-0 text-ink-muted">Last:</span>
-                                    <span class="min-w-0 truncate font-mono text-ink-primary" x-text="rule.last_run_filename"></span>
-                                    <span class="shrink-0" :class="inboxOutcomeBadgeClass(rule.last_run_outcome)"
-                                      x-text="inboxOutcomeLabel(rule.last_run_outcome)"></span>
-                                    <span x-show="rule.last_run_at" class="shrink-0 font-mono text-ink-muted"
-                                      x-text="Fmt.formatRelativeTime(rule.last_run_at)"></span>
-                                  </button>
-                                </div>
-
-                                <!-- Enable / Pause Toggle -->
-                                <label class="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs text-ink-secondary">
-                                  <span x-text="rule.enabled ? 'Active' : 'Paused'"></span>
-                                  <input type="checkbox" :checked="rule.enabled"
-                                    @change="toggleInboxRuleEnabled(rule)"
-                                    :aria-label="`Toggle automation rule ${rule.name}`"
-                                    class="h-4 w-4 rounded border-default bg-surface text-accent focus:ring-accent" />
-                                </label>
-                              </div>
-
-                              <!-- Stats & Metadata Row -->
-                              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5">
-                                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
-                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.queued) || 0} queued`"></span>
-                                  <span class="ui-tag ui-num" x-text="`${(rule.stats && rule.stats.skipped) || 0} skipped`"></span>
-                                  <span x-show="rule.stats && rule.stats.conflict > 0"
-                                    class="ui-status ui-status-warn ui-num"
-                                    x-text="`${rule.stats.conflict} conflict`"></span>
-                                  <span class="font-mono text-ink-muted"
-                                    x-text="`Settle ${rule.min_settle_sec}s · ${rule.collision_policy === 'auto_rename' ? 'Auto-rename' : 'Skip collisions'}`"></span>
-                                </div>
-
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <button type="button" @click="executeInboxRuleRunNow(rule.id)"
-                                    :disabled="inboxState && inboxState.runningRuleId === rule.id"
-                                    class="ui-btn ui-btn-xs ui-btn-secondary"
-                                    x-text="(inboxState && inboxState.runningRuleId === rule.id) ? 'Running…' : 'Run Now'"></button>
-                                  <button type="button" @click="openInboxRuleDryRun(rule)"
-                                    class="ui-btn ui-btn-xs ui-btn-secondary">Dry-Run</button>
-                                  <button type="button" @click="openInboxRuleRunsModal(rule)"
-                                    class="ui-btn ui-btn-xs ui-btn-secondary">Activity</button>
-                                  <button type="button" @click="openInboxRuleEditor(rule)"
-                                    class="ui-btn ui-btn-xs ui-btn-secondary">Edit</button>
-                                  <button type="button" @click="requestDeleteInboxRule(rule)"
-                                    class="ui-btn ui-btn-xs ui-btn-secondary text-[var(--color-status-err)]">Delete</button>
-                                </div>
-                              </div>
-                            </div>
-                          </template>
-                        </div>
-                      </div>
-                    </div>
                   </div>
 
                   <!-- ========================================================= -->

@@ -264,6 +264,12 @@ window.MKVForgeConstants = Object.freeze({
           subtitle: "Reusable processing presets for Batch Studio & Automation",
           badgeClass: "border-subtle bg-inset text-accent",
         }),
+        Object.freeze({
+          id: "automation",
+          title: "Automation",
+          subtitle: "Watch-folder auto-processing with saved Batch Templates",
+          badgeClass: "border-subtle bg-inset text-[var(--color-status-ok)]",
+        }),
       ]),
     }),
     Object.freeze({
@@ -275,12 +281,6 @@ window.MKVForgeConstants = Object.freeze({
           title: "Processing & Performance",
           subtitle: "FFmpeg CPU/I/O priority & Stage 1 scratch directory",
           badgeClass: "border-subtle bg-inset text-accent",
-        }),
-        Object.freeze({
-          id: "automation",
-          title: "Automation",
-          subtitle: "Watch-folder auto-processing with saved Batch Templates",
-          badgeClass: "border-subtle bg-inset text-[var(--color-status-ok)]",
         }),
         Object.freeze({
           id: "maintenance",

@@ -611,3 +611,34 @@ class TestDesignSystemTokensAndPrimitives:
         assert "Remux Output &amp; Metadata Cleanup" in out_sec_block
         assert "Safety &amp; Confirmation Prompts" in out_sec_block
         assert out_sec_block.count("ui-list-group") == 2
+
+    def test_automation_settings_section_is_grouped_under_media_and_remuxing(self) -> None:
+        html = (ROOT_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        constants_js = (ROOT_DIR / "app" / "static" / "js" / "constants.js").read_text(encoding="utf-8")
+
+        # Sidebar metadata: Automation follows Templates inside Media & Remuxing.
+        remux_start = constants_js.index('id: "remuxing"')
+        storage_start = constants_js.index('id: "storage"', remux_start)
+        legal_start = constants_js.index('id: "legal"', storage_start)
+        remux_block = constants_js[remux_start:storage_start]
+        storage_block = constants_js[storage_start:legal_start]
+        assert remux_block.index('id: "templates"') < remux_block.index('id: "automation"')
+        assert 'id: "automation"' in remux_block
+        assert 'id: "automation"' not in storage_block
+
+        # Settings DOM: Automation panel lives under CATEGORY 2, after Templates,
+        # and the category visibility bindings follow the same grouping.
+        cat2_start = html.index("<!-- CATEGORY 2: MEDIA & REMUXING")
+        cat3_start = html.index("<!-- CATEGORY 3: STORAGE & SYSTEM")
+        media_block = html[cat2_start:cat3_start]
+        storage_block = html[cat3_start:html.index("<!-- CATEGORY 4: ABOUT & LEGAL TERMS", cat3_start)]
+        templates_pos = media_block.index("<!-- Section 2D: Reusable Processing Templates")
+        automation_pos = media_block.index("<!-- Section 2E: Watch-Folder Auto-Processing (Inbox Rules) -->")
+        assert templates_pos < automation_pos
+        assert ">Watch-Folder Auto-Processing</h2>" in media_block
+        assert "C.SETTINGS_SECTIONS.AUTOMATION" in media_block
+        assert "C.SETTINGS_SECTIONS.AUTOMATION" not in storage_block
+        assert (
+            "activeSettingsSection === C.SETTINGS_SECTIONS.TEMPLATES || activeSettingsSection === C.SETTINGS_SECTIONS.AUTOMATION"
+            in media_block
+        )

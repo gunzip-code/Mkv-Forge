@@ -91,7 +91,7 @@ Goal: Replace the hardcoded EAC3 5.1-centric editor with a universal, task-based
 
 - [x] **2.5 Track Inspector + Job Preview (Right Column)**
   - [x] **Track Inspector — removed.** It was a read-only panel repeating the inline row (codec, language, size, sync, flags, enabled); selecting a row added a whole extra section for no editable action. Track rows keep their inline checkbox, language, sync, flags, and name controls.
-  - [x] Disabled source tracks now collapse to their summary line: the name field and actions are hidden instead of rendered disabled, removing wasted vertical space per excluded track.
+  - [x] Disabled source tracks now collapse to checkbox + track badge only: the name field, metadata, extra tags, and up/down reorder arrows are hidden with compact row padding, removing wasted vertical space per excluded track.
   - [x] `index.html`: No separate Job Preview section in the main body — the CLI preview lives only in **Advanced Settings** (stages with tool/label/command, Copy / Copy All / Refresh, instant-edit mode tag and skip reason)
 
 - [x] **2.6 Bottom Bar — Job Controls**

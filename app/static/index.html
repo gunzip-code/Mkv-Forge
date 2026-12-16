@@ -3151,8 +3151,8 @@
 
                       <!-- Real Source Track Row -->
                       <template x-if="!row.isVirtual && !row.isExternal">
-                        <div class="ui-row px-4 py-3.5"
-                          :class="(!row.track.enabled || row.isDroppedByAudioFix) ? 'opacity-50' : ''">
+                        <div class="ui-row px-4"
+                          :class="(!row.track.enabled || row.isDroppedByAudioFix) ? 'py-2 opacity-50' : 'py-3.5'">
                           <div class="flex items-start gap-3">
                             <input type="checkbox" :checked="row.track.enabled && !row.isDroppedByAudioFix"
                               :disabled="row.isDroppedByAudioFix" @change="toggleTrackEnabled(row.track)"
@@ -3163,7 +3163,7 @@
                                 <span class="ui-tag font-mono text-ink-primary"
                                   x-text="Ed.formatTrackBadge(row.track)"></span>
                                 <span
-                                  x-show="(row.track.type === 'video' || row.track.type === 'audio') && row.track.size_bytes > 0"
+                                  x-show="row.track.enabled && !row.isDroppedByAudioFix && (row.track.type === 'video' || row.track.type === 'audio') && row.track.size_bytes > 0"
                                   class="ui-num font-mono text-xs text-ink-secondary"
                                   x-text="Fmt.formatBytes(row.track.size_bytes)"></span>
                                 <span x-show="row.isDroppedByAudioFix" class="ui-status ui-status-err">
@@ -3174,26 +3174,26 @@
                                   Demoted (non-default)
                                 </span>
                                 <span
-                                  x-show="!row.isDroppedByAudioFix && !row.isDemotedByNewDolby && row.track.default_track"
+                                  x-show="row.track.enabled && !row.isDroppedByAudioFix && !row.isDemotedByNewDolby && row.track.default_track"
                                   class="ui-status ui-status-ok">
                                   Default
                                 </span>
-                                <span x-show="row.track.forced_track" class="ui-tag">
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.forced_track" class="ui-tag">
                                   Forced
                                 </span>
-                                <span x-show="row.track.flag_hearing_impaired" class="ui-tag">
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.flag_hearing_impaired" class="ui-tag">
                                   SDH / HI
                                 </span>
-                                <span x-show="row.track.flag_commentary" class="ui-tag">
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.flag_commentary" class="ui-tag">
                                   Commentary
                                 </span>
-                                <span x-show="row.track.flag_original" class="ui-tag">
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.flag_original" class="ui-tag">
                                   Original
                                 </span>
-                                <span x-show="row.track.flag_visual_impaired" class="ui-tag">
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.flag_visual_impaired" class="ui-tag">
                                   AD
                                 </span>
-                                <span x-show="row.track.enabled && row.track.convert_to_srt"
+                                <span x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.convert_to_srt"
                                   class="ui-status ui-status-info font-mono">
                                   → SRT
                                 </span>
@@ -3368,8 +3368,9 @@
                               </div>
                             </div>
 
-                            <!-- Up/Down Reorder Buttons -->
-                            <div class="flex shrink-0 flex-col gap-1">
+                            <!-- Up/Down Reorder Buttons (kept tracks only) -->
+                            <div x-show="row.track.enabled && !row.isDroppedByAudioFix"
+                              class="flex shrink-0 flex-col gap-1">
                               <button type="button" @click="moveEditorTrackItem(row.orderKey, -1)"
                                 :disabled="!row.canMoveUp" aria-label="Move track up"
                                 class="inline-flex h-7 w-7 items-center justify-center rounded-ui-sm border border-subtle bg-inset text-xs text-ink-secondary transition hover:border-default hover:text-ink-primary disabled:opacity-30">

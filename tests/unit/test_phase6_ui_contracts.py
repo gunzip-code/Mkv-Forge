@@ -83,12 +83,23 @@ class TestPhase6AccessibleAppShell:
         assert "Track Inspector" not in html
         assert "selectTrack(" not in html
         # Disabled tracks collapse to their summary line instead of keeping a
-        # disabled metadata body in the layout.
+        # disabled metadata body in the layout. Unchecked rows shrink to the
+        # checkbox + track badge, hide reorder arrows, and use compact padding.
         assert (
             'x-show="row.track.enabled &amp;&amp; !row.isDroppedByAudioFix" class="relative"'
             in html
             or 'x-show="row.track.enabled && !row.isDroppedByAudioFix" class="relative"'
             in html
+        )
+        assert "'py-2 opacity-50' : 'py-3.5'" in html
+        assert (
+            'x-show="row.track.enabled && !row.isDroppedByAudioFix && row.track.forced_track"'
+            in html
+        )
+        move_up_idx = html.index('aria-label="Move track up"')
+        assert (
+            'x-show="row.track.enabled && !row.isDroppedByAudioFix"'
+            in html[move_up_idx - 400 : move_up_idx]
         )
 
     def test_focus_manager_loads_locally_before_app_and_alpine(self) -> None:

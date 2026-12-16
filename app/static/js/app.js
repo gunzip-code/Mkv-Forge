@@ -759,6 +759,7 @@
       _pendingLibraryFocus: null,
       _pendingFileFocusId: null,
       _fileFocusTimer: null,
+      _jobFolderNavSeq: 0,
 
       // File Editor state (Screen 3: #/files/{id})
       editorFileId: null,
@@ -4694,10 +4695,34 @@
         }
       },
 
-      openJobFolder(job) {
+      async openJobFolder(job) {
         if (!job) return;
         const targetFolder = Fmt.resolveJobFolder(job);
         const focusFilepath = Fmt.resolveJobFocusPath(job);
+        const navSeq = ++this._jobFolderNavSeq;
+        if (focusFilepath) {
+          try {
+            const check = await Api.listFiles({
+              folder: targetFolder,
+              focus_filepath: focusFilepath,
+              page: C.PAGINATION.DEFAULT_PAGE,
+              limit: 1,
+            });
+            if (navSeq !== this._jobFolderNavSeq) return;
+            if (!Number(check && check.focus_file_id)) {
+              this.showToast("File was deleted or moved.", "error");
+              return;
+            }
+          } catch (err) {
+            if (navSeq !== this._jobFolderNavSeq) return;
+            this.showToast(
+              (err && err.message) ||
+                "Could not verify the file — it may have been deleted or moved.",
+              "error"
+            );
+            return;
+          }
+        }
         if (this.jobsDrawerOpen) {
           this.closeJobsDrawer();
         }

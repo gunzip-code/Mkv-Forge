@@ -98,7 +98,7 @@ class TestJobFolderFormattingAndNavigation:
         assert out["focusFailed"] == "Shows/S1/Ep05.mkv"
         assert out["focusNull"] == ""
 
-    def test_open_job_folder_closes_drawer_and_falls_back_gracefully_when_folder_deleted(
+    def test_open_job_folder_stays_put_when_target_missing_and_fallback_survives(
         self,
     ) -> None:
         script = f"""
@@ -184,6 +184,8 @@ class TestJobFolderFormattingAndNavigation:
               const folder = u.searchParams.get("folder") || "/";
               const exists = existingDirs.has(folder);
               const focusPath = u.searchParams.get("focus_filepath") || "";
+              const foundFocus =
+                focusPath && exists && focusPath === "RootFilm.remux.mkv" ? 9 : null;
               return {{
                 ok: true,
                 status: 200,
@@ -198,8 +200,8 @@ class TestJobFolderFormattingAndNavigation:
                   total: 0,
                   total_pages: 0,
                   folder_exists: exists,
-                  focus_file_id: focusPath ? 9 : null,
-                  focus_index: focusPath ? 0 : null,
+                  focus_file_id: foundFocus,
+                  focus_index: foundFocus ? 0 : null,
                 }}),
               }};
             }}
@@ -238,8 +240,10 @@ class TestJobFolderFormattingAndNavigation:
 
         (async () => {{
           const flush = () => new Promise((r) => setTimeout(r, 25));
+          const routeBeforeMissing = app.route;
+          const hashBeforeMissing = ctx.window.location.hash;
 
-          // 1. Open from Live Jobs Drawer -> closes drawer, walks up from deleted /Shows/S1/Specials -> lands on /Shows with 1 toast
+          // 1. Missing job target: error toast, no navigation, drawer stays open
           app.openJobsDrawer();
           await flush();
           app.openJobFolder({{
@@ -248,12 +252,13 @@ class TestJobFolderFormattingAndNavigation:
           }});
           await flush();
 
-          const drawerClosed = !app.jobsDrawerOpen;
+          const drawerOpenAfterMissing = app.jobsDrawerOpen;
           const routeAfterMissing = app.route;
+          const hashAfterMissing = ctx.window.location.hash;
           const dirAfterMissing = app.currentDir;
           const toastsAfterMissing = [...toasts];
 
-          // 2. Root-level file navigates cleanly to "/" with zero error toasts
+          // 2. Existing root-level job file navigates cleanly to "/" and closes drawer
           toasts.length = 0;
           app.openJobFolder({{
             status: "completed",
@@ -262,32 +267,40 @@ class TestJobFolderFormattingAndNavigation:
           }});
           await flush();
 
+          const drawerClosedAfterSuccess = !app.jobsDrawerOpen;
+          const routeAfterRoot = app.route;
           const dirAfterRoot = app.currentDir;
           const toastsAfterRoot = [...toasts];
 
-          // 3. Completely missing top-level folder falls back to "/" with single toast
+          // 3. Direct folder open on deleted folder still falls back to "/Shows"
           toasts.length = 0;
-          app.openJobFolder({{
-            status: "failed",
-            filepath: "DeletedRoot/Sub/Clip.mkv",
-          }});
+          app.openFolderInLibrary("/Shows/S1/Specials");
           await flush();
 
-          const dirAfterFullDelete = app.currentDir;
-          const toastsAfterFullDelete = [...toasts];
+          const dirAfterDirectMissing = app.currentDir;
+          const toastsAfterDirectMissing = [...toasts];
 
           // 4. Null job safely no-ops
+          const toastCountBeforeNull = toasts.length;
           app.openJobFolder(null);
+          await flush();
+          const nullJobAddedToast = toasts.length !== toastCountBeforeNull;
 
           console.log(JSON.stringify({{
-            drawerClosed,
+            routeBeforeMissing,
+            drawerOpenAfterMissing,
             routeAfterMissing,
+            hashAfterMissing,
+            hashBeforeMissing,
             dirAfterMissing,
             toastsAfterMissing,
+            drawerClosedAfterSuccess,
+            routeAfterRoot,
             dirAfterRoot,
             toastsAfterRoot,
-            dirAfterFullDelete,
-            toastsAfterFullDelete,
+            dirAfterDirectMissing,
+            toastsAfterDirectMissing,
+            nullJobAddedToast,
           }}));
         }})().catch((err) => {{
           console.error(err);
@@ -295,18 +308,23 @@ class TestJobFolderFormattingAndNavigation:
         }});
         """
         out = _run_node(script)
-        assert out["drawerClosed"] is True
-        assert out["routeAfterMissing"] == "library"
-        assert out["dirAfterMissing"] == "/Shows"
-        assert len(out["toastsAfterMissing"]) == 1
-        assert "/Shows/S1/Specials" in out["toastsAfterMissing"][0]["msg"]
-        assert "/Shows" in out["toastsAfterMissing"][0]["msg"]
+        assert out["drawerOpenAfterMissing"] is True
+        assert out["routeAfterMissing"] == out["routeBeforeMissing"]
+        assert out["routeAfterMissing"] != "library"
+        assert out["hashAfterMissing"] == out["hashBeforeMissing"]
+        assert out["dirAfterMissing"] == "/"
+        assert out["toastsAfterMissing"] == [
+            {"msg": "File was deleted or moved.", "kind": "error"}
+        ]
+        assert out["drawerClosedAfterSuccess"] is True
+        assert out["routeAfterRoot"] == "library"
         assert out["dirAfterRoot"] == "/"
         assert out["toastsAfterRoot"] == []
-        assert out["dirAfterFullDelete"] == "/"
-        assert len(out["toastsAfterFullDelete"]) == 1
-        assert "/DeletedRoot/Sub" in out["toastsAfterFullDelete"][0]["msg"]
-        assert "opened /." in out["toastsAfterFullDelete"][0]["msg"]
+        assert out["dirAfterDirectMissing"] == "/Shows"
+        assert len(out["toastsAfterDirectMissing"]) == 1
+        assert "/Shows/S1/Specials" in out["toastsAfterDirectMissing"][0]["msg"]
+        assert "opened /Shows." in out["toastsAfterDirectMissing"][0]["msg"]
+        assert out["nullJobAddedToast"] is False
 
     def test_open_job_folder_deep_links_to_focused_file_page_and_scrolls(
         self,
@@ -518,6 +536,7 @@ class TestJobFolderFormattingAndNavigation:
             clearTimeout(app._fileFocusTimer);
             app._fileFocusTimer = null;
           }}
+          const urlHashBeforeMissing = ctx.window.location.hash;
           app.openJobFolder({{
             status: "completed",
             filepath: "Inbox/Gone.mkv",
@@ -526,6 +545,7 @@ class TestJobFolderFormattingAndNavigation:
           await flush();
           const pageAfterMissing = app.page;
           const highlightedAfterMissing = app.highlightedFileId;
+          const urlHashAfterMissing = ctx.window.location.hash;
           if (app._libraryChangedTimer !== null) clearTimeout(app._libraryChangedTimer);
           console.log(JSON.stringify({{
             focusRequests,
@@ -535,6 +555,8 @@ class TestJobFolderFormattingAndNavigation:
             urlHashAfterFocus,
             pageAfterMissing,
             highlightedAfterMissing,
+            urlHashBeforeMissing,
+            urlHashAfterMissing,
             toasts,
           }}));
         }})().catch((err) => {{
@@ -543,16 +565,22 @@ class TestJobFolderFormattingAndNavigation:
         }});
         """
         out = _run_node(script)
-        assert len(out["focusRequests"]) == 2
+        assert len(out["focusRequests"]) == 3
         assert out["focusRequests"][0]["folder"] == "/Shows/S1"
         assert out["focusRequests"][0]["focusPath"] == "Shows/S1/Ep01.remux.mkv"
-        assert out["focusRequests"][1]["focusPath"] == "Shows/S1/Gone.remux.mkv"
+        assert out["focusRequests"][0]["limit"] == "1"
+        assert out["focusRequests"][1]["folder"] == "/Shows/S1"
+        assert out["focusRequests"][1]["focusPath"] == "Shows/S1/Ep01.remux.mkv"
+        assert out["focusRequests"][1]["limit"] == "2"
+        assert out["focusRequests"][2]["focusPath"] == "Shows/S1/Gone.remux.mkv"
+        assert out["focusRequests"][2]["limit"] == "1"
         assert out["pageAfter"] == 3
         assert out["highlighted"] == 77
         assert out["scrolled"] is True
         assert "page=3" in out["urlHashAfterFocus"]
-        assert out["pageAfterMissing"] == 1
-        assert out["highlightedAfterMissing"] is None
+        assert out["pageAfterMissing"] == 3
+        assert out["highlightedAfterMissing"] == 77
+        assert out["urlHashAfterMissing"] == out["urlHashBeforeMissing"]
         assert out["toasts"] == [
             {"message": "File was deleted or moved.", "type": "error"}
         ]

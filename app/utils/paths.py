@@ -54,6 +54,19 @@ def to_relative_storage_path(file_path: Path, storage_root: Path) -> str:
     return resolved_file.relative_to(resolved_root).as_posix()
 
 
+def _has_existing_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """Return True if ``path`` or a parent exists before root/``stop_at``."""
+    current = path
+    while True:
+        if stop_at is not None and current == stop_at:
+            return False
+        if current.parent == current:
+            return False
+        if current.exists():
+            return True
+        current = current.parent
+
+
 def normalize_storage_filepath(raw_path: str, storage_root: Path) -> str:
     """Normalize a client-supplied filepath to a storage-relative POSIX path.
 
@@ -69,12 +82,36 @@ def normalize_storage_filepath(raw_path: str, storage_root: Path) -> str:
     posix = raw.replace("\\", "/")
     candidate = Path(posix)
     if candidate.is_absolute():
+        resolved_root = storage_root.resolve(strict=False)
         try:
-            resolved = safe_resolve_path(candidate, storage_root)
+            resolved = safe_resolve_path(candidate, resolved_root)
         except (PathSafetyError, OSError, ValueError):
             resolved = None
         if resolved is not None:
-            return to_relative_storage_path(resolved, storage_root)
+            return resolved.relative_to(resolved_root).as_posix()
+
+        # Drive-letter/UNC paths are always true filesystem absolute paths.
+        if candidate.drive or posix.startswith("//"):
+            return posix
+
+        stripped = posix.lstrip("/")
+        if stripped:
+            try:
+                storage_candidate = safe_resolve_path(stripped, resolved_root)
+            except (PathSafetyError, OSError, ValueError):
+                storage_candidate = None
+            if storage_candidate is not None and _has_existing_ancestor(
+                storage_candidate, stop_at=resolved_root
+            ):
+                return storage_candidate.relative_to(resolved_root).as_posix()
+
+        # On POSIX a leading slash is ambiguous: "/tmp/.../secret.mkv" is a
+        # real absolute path outside storage, while "/Movies/Film.mkv" is a
+        # library-root-relative path. Preserve the former so safety validation
+        # can reject it.
+        if _has_existing_ancestor(candidate):
+            return posix
+        return stripped
     return posix.lstrip("/")
 
 
